@@ -1,7 +1,7 @@
 import { emptyPipeline } from "./pipeline-mocks";
 import { expect, test, type Page } from "@playwright/test";
 
-import { FONT_FAMILIES, FONT_SCALES } from "../../src/components/FontSettings";
+import { FONT_SCALES } from "../../src/components/FontSettings";
 import type { Dashboard, Project, Refs, User } from "../../src/lib/types";
 
 const ADMIN: User = { id: 1, email: "admin@rt.ru", full_name: "Администратор Ростелеком", role: "admin" };
@@ -117,7 +117,7 @@ async function setupMocks(page: Page, dashboardCount = 4) {
   });
 }
 
-test("боковая панель: все 4 масштаба, 2 шрифта, длинный список дашбордов и сохранение после перезагрузки", async ({ page }) => {
+test("боковая панель: все 4 масштаба, длинный список дашбордов и сохранение после перезагрузки", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await setupMocks(page, 22);
   await page.goto("/projects");
@@ -127,48 +127,41 @@ test("боковая панель: все 4 масштаба, 2 шрифта, д
 
   const toggle = sidebar.locator(".font-settings-toggle");
   await toggle.locator("summary").click();
-  const fontSelect = toggle.getByLabel("Шрифт");
   const scaleSelect = toggle.getByLabel("Размер");
   const logoutBtn = sidebar.getByRole("button", { name: "Выйти" });
 
-  for (const family of FONT_FAMILIES) {
-    await fontSelect.selectOption(family.id);
-    for (const scale of FONT_SCALES) {
-      await scaleSelect.selectOption(scale.id);
+  for (const scale of FONT_SCALES) {
+    await scaleSelect.selectOption(scale.id);
 
-      const rootVars = await page.evaluate(() => ({
-        uiScale: document.documentElement.style.getPropertyValue("--ui-scale"),
-        font: document.documentElement.style.getPropertyValue("--font"),
-        zoom: document.documentElement.style.getPropertyValue("zoom"),
-      }));
-      expect(rootVars.uiScale).toBe(String(scale.zoom));
-      expect(rootVars.font).toBe(family.css);
-      expect(rootVars.zoom).toBe(scale.zoom === 1 ? "" : String(scale.zoom));
+    const rootVars = await page.evaluate(() => ({
+      uiScale: document.documentElement.style.getPropertyValue("--ui-scale"),
+      zoom: document.documentElement.style.getPropertyValue("zoom"),
+    }));
+    expect(rootVars.uiScale).toBe(String(scale.zoom));
+    expect(rootVars.zoom).toBe(scale.zoom === 1 ? "" : String(scale.zoom));
 
-      // Проверяем, что пункты бокового меню не сжимаются по высоте и текст не обрезается по вертикали
-      const metrics = await sidebar.evaluate((nav) => {
-        const items = Array.from(nav.querySelectorAll<HTMLElement>("a, button.link"));
-        return {
-          overflowY: getComputedStyle(nav).overflowY,
-          scrollHeight: nav.scrollHeight,
-          clientHeight: nav.clientHeight,
-          minClientHeight: Math.min(...items.map((el) => el.clientHeight)),
-          anyVerticalClip: items.some((el) => el.scrollHeight > el.clientHeight + 2),
-        };
-      });
-      expect(metrics.overflowY).toBe("auto");
-      expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
-      expect(metrics.minClientHeight).toBeGreaterThanOrEqual(24);
-      expect(metrics.anyVerticalClip).toBe(false);
+    // Проверяем, что пункты бокового меню не сжимаются по высоте и текст не обрезается по вертикали
+    const metrics = await sidebar.evaluate((nav) => {
+      const items = Array.from(nav.querySelectorAll<HTMLElement>("a, button.link"));
+      return {
+        overflowY: getComputedStyle(nav).overflowY,
+        scrollHeight: nav.scrollHeight,
+        clientHeight: nav.clientHeight,
+        minClientHeight: Math.min(...items.map((el) => el.clientHeight)),
+        anyVerticalClip: items.some((el) => el.scrollHeight > el.clientHeight + 2),
+      };
+    });
+    expect(metrics.overflowY).toBe("auto");
+    expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+    expect(metrics.minClientHeight).toBeGreaterThanOrEqual(24);
+    expect(metrics.anyVerticalClip).toBe(false);
 
-      // Настройки шрифта и кнопка выхода остаются доступными
-      await expect(fontSelect).toBeVisible();
-      await expect(scaleSelect).toBeVisible();
-      await expect(logoutBtn).toBeVisible();
-    }
+    // Настройка размера и кнопка выхода остаются доступными
+    await expect(scaleSelect).toBeVisible();
+    await expect(logoutBtn).toBeVisible();
   }
 
-  // Настройка «Arial» + «Очень крупный» сохраняется после перезагрузки страницы
+  // Размер «Очень крупный» сохраняется после перезагрузки страницы
   await page.reload();
   await expect(sidebar.getByRole("link", { name: "Основной дашборд продаж" })).toBeVisible();
   const persisted = await page.evaluate(() => ({
@@ -176,7 +169,7 @@ test("боковая панель: все 4 масштаба, 2 шрифта, д
     uiScale: document.documentElement.style.getPropertyValue("--ui-scale"),
     zoom: document.documentElement.style.getPropertyValue("zoom"),
   }));
-  expect(JSON.parse(persisted.raw ?? "{}")).toEqual({ family: "arial", scale: "130" });
+  expect(JSON.parse(persisted.raw ?? "{}")).toEqual({ scale: "130" });
   expect(persisted.uiScale).toBe("1.3");
   expect(persisted.zoom).toBe("1.3");
 });
