@@ -124,7 +124,10 @@ test("старая карточка показывает и сохраняет �
   await page.getByLabel("Суть проекта").fill("Изменено");
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect.poll(() => written?.service_id).toBe(3);
-  await page.getByRole("button", { name: "PDF / Печать карточки" }).click();
+  await expect(page.getByText(/^Сохранено в /)).toBeVisible();
+  const printButton = page.getByRole("button", { name: "PDF / Печать карточки" });
+  await expect(printButton).toBeEnabled();
+  await printButton.click();
   const print = page.locator("[data-project-print]");
   await expect(print).toHaveAttribute("data-ready", "true");
   await expect(print).toContainText("Старый сегмент");

@@ -392,3 +392,107 @@ def test_pg_stage_scheme_and_probability_survive_separate_request_sessions(pg_ap
         assert response.status_code == 422
         assert pg_api.request("GET", f"/{project_id}").json() == before
         assert _counts(pg_api.engine) == counts
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+def test_save_response_returns_its_own_snapshot_after_concurrent_write(pg_api, monkeypatch, method):
+    with Session(pg_api.engine) as db:
+        stage_id = db.scalar(select(ReferenceValue.id).where(
+            ReferenceValue.category == "customer_stage", ReferenceValue.is_active.is_(True),
+        ).limit(1))
+    first = pg_api.payload(description="Первое подтверждение", customer_stage_id=stage_id)
+    original_commit = Session.commit
+    path = ""
+    if method == "PUT":
+        saved = pg_api.create(first | {"description": "Начальное значение"})
+        path = f"/{saved['id']}"
+        first["financial_entries"][0]["id"] = saved["financial_entries"][0]["id"]
+
+    def commit_then_save_next_version(db):
+        original_commit(db)
+        if db.info.get("writer") != "first-confirmation":
+            return
+        with Session(pg_api.engine) as reader:
+            saved = reader.scalar(select(Project).where(Project.name == first["name"]))
+            row_id = saved.financial_entries[0].id
+            second = first | {
+                "description": "Второе подтверждение",
+                "financial_entries": [first["financial_entries"][0] | {"id": row_id, "amount": "2.345"}],
+            }
+            later = pg_api.request("PUT", f"/{saved.id}", second)
+            assert later.status_code == 200, later.text
+
+    monkeypatch.setattr(Session, "commit", commit_then_save_next_version)
+    response = pg_api.request(method, path, first, "first-confirmation")
+    assert response.status_code == (201 if method == "POST" else 200), response.text
+    confirmed = response.json()
+    assert confirmed["description"] == "Первое подтверждение"
+    assert confirmed["financial_entries"][0]["amount"] == "1.234"
+    latest = pg_api.request("GET", f"/{confirmed['id']}").json()
+    assert latest["description"] == "Второе подтверждение"
+    assert latest["financial_entries"][0]["amount"] == "2.345"
+
+
+def _interleave_after_commit(monkeypatch, then_write):
+    original_commit = Session.commit
+
+    def commit_then_write(db):
+        original_commit(db)
+        if db.info.get("writer") == "first-confirmation":
+            then_write()
+
+    monkeypatch.setattr(Session, "commit", commit_then_write)
+
+
+def test_archive_response_keeps_its_snapshot_after_immediate_restore(pg_api, monkeypatch):
+    with Session(pg_api.engine) as db:
+        admin = db.scalar(select(User).where(User.email == "admin@example.com"))
+        cookie = create_token(admin.id, SCOPE_ACCESS, 60, ver=admin.auth_version)
+        stage_id = db.scalar(select(ReferenceValue.id).where(
+            ReferenceValue.category == "customer_stage", ReferenceValue.is_active.is_(True),
+        ).limit(1))
+    admin_api = ProjectAPI(pg_api.engine, {ACCESS_COOKIE: cookie})
+    payload = pg_api.payload(customer_stage_id=stage_id)
+    project = pg_api.create(payload)
+    path = f"/{project['id']}"
+
+    def restore_and_change_finances():
+        assert admin_api.request("POST", f"{path}/restore").status_code == 200
+        row = payload["financial_entries"][0] | {"id": project["financial_entries"][0]["id"], "amount": "2.345"}
+        assert pg_api.request("PUT", f"{path}/financial-entries", [row]).status_code == 200
+
+    _interleave_after_commit(monkeypatch, restore_and_change_finances)
+    response = admin_api.request("POST", f"{path}/archive", writer="first-confirmation")
+    assert response.status_code == 200, response.text
+    confirmed = response.json()
+    assert confirmed["archived_at"] is not None
+    assert confirmed["financial_entries"] == project["financial_entries"]
+    latest = admin_api.request("GET", path).json()
+    assert latest["archived_at"] is None
+    assert latest["financial_entries"][0]["amount"] == "2.345"
+
+
+def test_financial_replace_response_keeps_its_snapshot_after_next_write(pg_api, monkeypatch):
+    with Session(pg_api.engine) as db:
+        stage_id = db.scalar(select(ReferenceValue.id).where(
+            ReferenceValue.category == "customer_stage", ReferenceValue.is_active.is_(True),
+        ).limit(1))
+        row = _finance(db, "cost", amount="2.345")
+    payload = pg_api.payload(customer_stage_id=stage_id)
+    project = pg_api.create(payload)
+    row["id"] = project["financial_entries"][0]["id"]
+    path = f"/{project['id']}/financial-entries"
+
+    def replace_with_revenue():
+        later = pg_api.request("PUT", path, [payload["financial_entries"][0] | {"id": row["id"], "amount": "3.456"}])
+        assert later.status_code == 200, later.text
+
+    _interleave_after_commit(monkeypatch, replace_with_revenue)
+    response = pg_api.request("PUT", path, [row], writer="first-confirmation")
+    assert response.status_code == 200, response.text
+    confirmed = response.json()
+    assert confirmed[0]["id"] == row["id"]
+    assert _output_finances(confirmed) == _financial_values([row])
+    latest = pg_api.request("GET", f"/{project['id']}").json()["financial_entries"]
+    assert latest[0]["kind"] == "revenue"
+    assert latest[0]["amount"] == "3.456"

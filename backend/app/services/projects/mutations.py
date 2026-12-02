@@ -30,19 +30,21 @@ from app.services.project_history import (
 )
 
 
-def previous_stage_probabilities(db: Session, project: Project) -> dict[int, int | None]:
-    """Возвращает последнюю фактически сохранённую вероятность для каждого посещённого этапа проекта."""
-    if project.id is None or project.stage_scheme != "customer":
-        return {}
+def previous_stage_probabilities_bulk(db: Session, projects: list[Project]) -> dict[int, dict[int, int | None]]:
+    """Вероятности посещённых этапов из истории выбранных проектов."""
+    ids = [p.id for p in projects if p.id is not None and p.stage_scheme == "customer"]
+    visited: dict[int, dict[int, int | None]] = {project_id: {} for project_id in ids}
+    if not ids:
+        return visited
     logs = db.scalars(
         select(AuditLog)
-        .where(AuditLog.entity == "project", AuditLog.entity_id == project.id)
+        .where(AuditLog.entity == "project", AuditLog.entity_id.in_(ids))
         .order_by(AuditLog.created_at, AuditLog.id)
-    ).all()
-    visited: dict[int, int | None] = {}
+    )
     for log in logs:
         if log.action not in {"create", "update", "archive", "restore"} or not isinstance(log.payload, dict):
             continue
+        project_visited = visited[log.entity_id]
         for side in ("before", "after"):
             snap = log.payload.get(side)
             if not isinstance(snap, dict):
@@ -52,23 +54,34 @@ def previous_stage_probabilities(db: Session, project: Project) -> dict[int, int
                 continue
             prob = snap.get("probability")
             if type(prob) is int and 0 <= prob <= 100:
-                visited[stage_id] = prob
-            elif stage_id not in visited:
-                visited[stage_id] = None
+                project_visited[stage_id] = prob
+            elif stage_id not in project_visited:
+                project_visited[stage_id] = None
     return visited
 
 
-def to_project_out_dict(p: Project) -> dict:
+def previous_stage_probabilities(db: Session, project: Project) -> dict[int, int | None]:
+    """Возвращает последнюю сохранённую вероятность каждого посещённого этапа."""
+    if project.id is None or project.stage_scheme != "customer":
+        return {}
+    return previous_stage_probabilities_bulk(db, [project])[project.id]
+
+
+def to_project_out_dict(
+    p: Project, *, visited_probabilities: dict[int, int | None] | None = None
+) -> dict:
     margin = p.amount - p.cost
     revenue = sum((e.amount for e in p.financial_entries if e.kind == "revenue"), Decimal(0)) * 1000
     costs = sum((e.amount for e in p.financial_entries if e.kind == "cost"), Decimal(0)) * 1000
     months = [date(e.year, e.month, 1) for e in p.financial_entries if e.kind == "revenue" and e.amount > 0]
     session = object_session(p)
-    visited = (
-        {str(k): v for k, v in previous_stage_probabilities(session, p).items()}
-        if session is not None and p.stage_scheme == "customer" and p.id is not None
-        else {}
-    )
+    if visited_probabilities is None:
+        visited_probabilities = (
+            previous_stage_probabilities(session, p)
+            if session is not None and p.stage_scheme == "customer" and p.id is not None
+            else {}
+        )
+    visited = {str(k): v for k, v in visited_probabilities.items()}
     return {
         "id": p.id,
         "name": p.name,

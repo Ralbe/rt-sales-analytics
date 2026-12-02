@@ -11,6 +11,54 @@ export interface ExpandedCellState {
   triggerEl: HTMLButtonElement | null;
 }
 
+// All visible registry cells share one set of observers and one frame for layout reads.
+const cellMeasurements = new Map<Element, () => void>();
+const pendingMeasurements = new Set<Element>();
+let resizeObserver: ResizeObserver | undefined;
+let styleObserver: MutationObserver | undefined;
+let measurementFrame: number | undefined;
+
+function scheduleMeasurement(element: Element) {
+  pendingMeasurements.add(element);
+  if (measurementFrame !== undefined) return;
+  measurementFrame = requestAnimationFrame(() => {
+    measurementFrame = undefined;
+    for (const cell of pendingMeasurements) cellMeasurements.get(cell)?.();
+    pendingMeasurements.clear();
+  });
+}
+
+function measureAllCells() {
+  cellMeasurements.forEach((_, cell) => scheduleMeasurement(cell));
+}
+
+function observeCell(element: Element, measure: () => void) {
+  if (!cellMeasurements.size) {
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) scheduleMeasurement(entry.target);
+      });
+    }
+    styleObserver = new MutationObserver(measureAllCells);
+    styleObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "data-font"] });
+    document.fonts?.addEventListener("loadingdone", measureAllCells);
+  }
+  cellMeasurements.set(element, measure);
+  resizeObserver?.observe(element);
+  scheduleMeasurement(element);
+  return () => {
+    resizeObserver?.unobserve(element);
+    cellMeasurements.delete(element);
+    pendingMeasurements.delete(element);
+    if (cellMeasurements.size) return;
+    resizeObserver?.disconnect();
+    styleObserver?.disconnect();
+    document.fonts?.removeEventListener("loadingdone", measureAllCells);
+    if (measurementFrame !== undefined) cancelAnimationFrame(measurementFrame);
+    measurementFrame = undefined;
+  };
+}
+
 export function ClampedTextCell({
   text,
   projectId,
@@ -33,43 +81,13 @@ export function ClampedTextCell({
   const [isOverflowing, setIsOverflowing] = useState(false);
   const value = text ?? "";
 
-  const measureOverflow = useCallback(() => {
-    const el = textRef.current;
-    if (!el || !value) {
-      setIsOverflowing(false);
-      return;
-    }
-    const overflow = el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1;
-    setIsOverflowing((prev) => (prev !== overflow ? overflow : prev));
-  }, [value]);
-
   useEffect(() => {
-    measureOverflow();
     const el = textRef.current;
-    if (!el || !value || typeof ResizeObserver === "undefined") return;
-    let frameId = 0;
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frameId);
-      frameId = requestAnimationFrame(measureOverflow);
+    if (!el || !value) return;
+    return observeCell(el, () => {
+      setIsOverflowing(el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1);
     });
-    observer.observe(el);
-    const styleObserver =
-      typeof MutationObserver !== "undefined"
-        ? new MutationObserver(() => {
-            cancelAnimationFrame(frameId);
-            frameId = requestAnimationFrame(measureOverflow);
-          })
-        : null;
-    styleObserver?.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["style"],
-    });
-    return () => {
-      cancelAnimationFrame(frameId);
-      observer.disconnect();
-      styleObserver?.disconnect();
-    };
-  }, [measureOverflow, value]);
+  }, [value]);
 
   if (!value) {
     return (

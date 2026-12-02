@@ -253,10 +253,10 @@ test("customer PUT: прочая правка сохраняет серверн�
 test("прежний черновик новой карточки не возвращает lead и требует явного customer-stage", async ({ page }) => {
   const state = await mockApi(page, null);
   await fillNewProject(page);
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("project-draft"))).not.toBeNull();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("project-draft:1:new"))).not.toBeNull();
   await page.evaluate(() => {
-    const draft = JSON.parse(localStorage.getItem("project-draft")!);
-    localStorage.setItem("project-draft", JSON.stringify({ ...draft, stage: "lead", probability: "99" }));
+    const draft = JSON.parse(localStorage.getItem("project-draft:1:new")!);
+    localStorage.setItem("project-draft:1:new", JSON.stringify({ ...draft, values: { ...draft.values, stage: "lead", probability: "99" } }));
   });
   await page.reload();
   await expect(page.getByText("Восстановлен несохранённый черновик.", { exact: false })).toBeVisible();

@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+
+import { usePopupPosition } from "@/lib/usePopupPosition";
 
 interface Option {
   id: number | string;
@@ -18,6 +20,10 @@ interface Props<T extends Option> {
 export function MultiSelect<T extends Option>({ label, options, value, onChange }: Props<T>) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const position = usePopupPosition(open, trigger, panel, "start");
+  const panelId = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -35,12 +41,22 @@ export function MultiSelect<T extends Option>({ label, options, value, onChange 
   const toggle = (id: T["id"]) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id]);
 
   return (
-    <div className="ms" ref={ref}>
-      <button type="button" className={`btn small ${value.length ? "primary" : ""}`} onClick={() => setOpen((o) => !o)}>
+    <div className="ms" ref={ref}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
+      onKeyDown={(e) => {
+        if (open && e.key === "Escape") {
+          e.stopPropagation();
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <button ref={trigger} type="button" aria-expanded={open} aria-controls={open ? panelId : undefined}
+        className={`btn small ${value.length ? "primary" : ""}`} onClick={() => setOpen((o) => !o)}>
         {caption} ▾
       </button>
       {open && (
-        <div className="card ms-panel">
+        <div ref={panel} id={panelId} className="card ms-panel" style={position}>
           {options.length === 0 && <div className="muted">Нет доступных значений</div>}
           {options.map((o) => (
             <label key={o.id}>

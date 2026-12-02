@@ -1,6 +1,7 @@
 from datetime import UTC
 from decimal import Decimal
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from conftest import login
@@ -8,6 +9,7 @@ from openpyxl import load_workbook
 from sqlalchemy import select
 
 from app.models import Project, ProjectFinancialEntry, ReferenceValue, Role
+from app.services.report_export import export_xlsx
 
 
 def definition(grain="project", columns=None, filters=None):
@@ -303,8 +305,16 @@ def test_finance_grain_preserves_rows_and_snapshot_export(as_analyst, db):
     assert {"12.123", "15.456", "4.001", "5.002"} <= {row["financial.amount"] for row in data["rows"]}
     assert len({row["financial.id"] for row in data["rows"]}) == data["total"]
     assert {"Выручка", "Затраты"} <= {row["financial.kind"] for row in data["rows"]}
-    workbook = load_workbook(BytesIO(as_analyst.get(f"/api/report-snapshots/{sid}/export").content))
-    assert workbook.active.max_row == data["total"] + 1
+    archive = as_analyst.post("/api/report-archives", json={"snapshot_id": sid})
+    assert archive.status_code == 201, archive.text
+    for path in [f"/api/report-snapshots/{sid}/export", f"/api/report-archives/{archive.json()['id']}/export"]:
+        workbook = load_workbook(BytesIO(as_analyst.get(path).content))
+        assert workbook.active.max_row == data["total"] + 1
+        assert workbook.active["D1"].value == "Сумма, тыс. ₽"
+        assert all(cell.data_type == "n" for cell in workbook.active["D"][1:])
+        assert [Decimal(str(cell.value)) for cell in workbook.active["D"][1:]] == [
+            Decimal(row["financial.amount"]) for row in data["rows"]
+        ]
 
 
 @pytest.mark.parametrize("bad", ["=1+1", "+cmd", "-cmd", "@cmd", "\t=1+1"])
@@ -319,3 +329,19 @@ def test_xlsx_does_not_execute_text(as_analyst, db, bad):
     response = as_analyst.get(f"/api/report-snapshots/{snap['snapshot_id']}/export")
     cell = load_workbook(BytesIO(response.content)).active["A2"]
     assert cell.data_type != "f"
+
+
+def test_xlsx_keeps_exact_money_above_excel_precision():
+    report = SimpleNamespace(
+        title="Отчёт",
+        columns=[{"id": "project.profit", "label": "Прибыль, ₽", "type": "decimal"}],
+        rows=[
+            {"project.profit": "999999999999999.000"},
+            {"project.profit": "1000000000000001.000"},
+        ],
+    )
+    workbook = load_workbook(BytesIO(export_xlsx(report, "report.xlsx").body))
+    assert workbook.active["A2"].data_type == "n"
+    assert workbook.active["A2"].value == 999999999999999
+    assert workbook.active["A3"].data_type == "s"
+    assert workbook.active["A3"].value == "1000000000000001.000"

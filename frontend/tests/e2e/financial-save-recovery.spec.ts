@@ -76,10 +76,13 @@ async function mockApi(page: Page, editing = false, options: {
   saveFailures?: number;
   saveGate?: Promise<void>;
   loseCreateResponse?: boolean;
+  loseUpdateResponse?: boolean;
+  expireFirstSave?: boolean;
   failureField?: string;
 } = {}) {
   const state = {
     current: editing ? structuredClone(PROJECT) : null as Project | null,
+    userId: USER.id,
     creates: [] as ProjectWrite[],
     updates: [] as ProjectWrite[],
     reads: [] as Project[],
@@ -95,7 +98,7 @@ async function mockApi(page: Page, editing = false, options: {
     const path = url.pathname.replace(/^\/api/, "");
     const method = request.method();
     if (method === "GET") {
-      if (path === "/auth/me") return route.fulfill({ json: { ...USER, role: editing ? "analyst" : "user" } });
+      if (path === "/auth/me") return route.fulfill({ json: { ...USER, id: state.userId, role: editing ? "analyst" : "user" } });
       if (path === "/refs") return route.fulfill({ json: REFS });
       if (path === "/clients") return route.fulfill({ json: [CLIENT] });
       if (path === "/dashboards") return route.fulfill({ json: [] });
@@ -141,6 +144,9 @@ async function mockApi(page: Page, editing = false, options: {
         ]);
       }
       await options.saveGate;
+      if (options.expireFirstSave && state.writes.length === 1) {
+        return route.fulfill({ status: 401, json: { detail: "Сессия истекла" } });
+      }
       // Отказ атомарной операции оставляет и карточку, и финансы нетронутыми.
       if (state.writes.length <= (options.saveFailures ?? 1)) {
         return options.failureField
@@ -161,7 +167,7 @@ async function mockApi(page: Page, editing = false, options: {
           cost_type: REFS.cost_types.find((item) => item.id === row.cost_type_id) ?? null,
         })) ?? state.current?.financial_entries ?? [],
       };
-      if (method === "POST" && options.loseCreateResponse) return route.abort("failed");
+      if (method === "POST" ? options.loseCreateResponse : options.loseUpdateResponse) return route.abort("failed");
       return route.fulfill({ status: method === "POST" ? 201 : 200, json: state.current });
     }
     // Неизвестные запросы не должны попадать в настоящий backend.
@@ -272,7 +278,7 @@ test("создание: атомарный отказ не создаёт кар
     name, client_id: CLIENT.id, service_id: 3, manager_id: USER.id,
     amount: "10000.00", cost: "2000.00", financial_entries: FINANCIAL_ROWS.map((row) => ({ ...row, id: null })),
   });
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("project-draft") ?? "null")?.name)).toBe(name);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("project-draft:1:new") ?? "null")?.values.name)).toBe(name);
   await expect(page.getByRole("button", { name: "Создать проект", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Создать проект", exact: true }).click();
   await expect(page).toHaveURL("/projects/" + PROJECT.id);
@@ -287,7 +293,7 @@ test("создание: атомарный отказ не создаёт кар
   expect(state.writes).toEqual(["POST /projects", "POST /projects"]);
   expect(state.reads).toEqual([]);
   expect(state.current?.financial_entries).toHaveLength(2);
-  expect(await page.evaluate(() => localStorage.getItem("project-draft"))).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem("project-draft:1:new"))).toBeNull();
   expect(state.unexpected).toEqual([]);
 });
 
@@ -314,8 +320,8 @@ test("редактирование: полный rollback после 503 сох�
   await expect(page.getByText(/Сохранено в/)).toBeVisible();
   await expectCard(page, name);
   await expectFinancialRows(page);
-  // Подтверждение берётся из PUT; GET нужен только при явном повторном открытии.
-  expect(state.reads).toHaveLength(1);
+  // Повтор после неподтверждённой записи сначала сверяет версию, затем подтверждение берётся из PUT.
+  expect(state.reads).toHaveLength(2);
   await page.reload();
   await expectCard(page, name);
   await expectFinancialRows(page);
@@ -515,7 +521,7 @@ test("потерянный ответ создания сохраняет вво
   await expectCard(page, name);
   await expectFinancialRows(page);
   await expect(page.getByRole("button", { name: "Создать проект", exact: true })).toBeEnabled();
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("project-draft") ?? "null")?.name)).toBe(name);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("project-draft:1:new") ?? "null")?.values.name)).toBe(name);
   // Сервер успел записать всё, но без ответа с id клиент не может гарантировать безопасный повтор POST.
   expect(state.current?.name).toBe(name);
   expect(state.current?.financial_entries).toHaveLength(2);
@@ -557,4 +563,63 @@ test("неизменённые финансы не затирают паралл
   expect(state.updates[2].financial_entries?.map((item) => item.id)).toEqual([20, 21, 22]);
   expect(state.updates[2].financial_entries?.[0].amount).toBe("8000.000");
   await expect(page.getByRole("button", { name: "Сохранить", exact: true })).toBeDisabled();
+});
+
+for (const editing of [false, true]) {
+  test(`${editing ? "Правка" : "Создание"}: карточка и финансовые строки восстанавливаются после 401 только для того же пользователя`, async ({ page }) => {
+    const state = await mockApi(page, editing, { expireFirstSave: true, saveFailures: 0 });
+    const name = "Черновик до окончания сессии";
+    const url = editing ? `/projects/${PROJECT.id}` : "/projects/new";
+    if (editing) {
+      await page.goto(url);
+      await editCard(page, name);
+      for (const [index, entry] of FINANCIAL_ROWS.entries()) await fillFinancialRow(financialRow(page, index), entry);
+    } else {
+      await fillNewProject(page, name);
+    }
+    await page.getByRole("button", { name: editing ? "Сохранить" : "Создать проект", exact: true }).click();
+    await expect(page).toHaveURL("/login");
+    expect(state.current).toEqual(editing ? PROJECT : null);
+
+    state.userId = USER.id + 1;
+    await page.goto(url);
+    await expect(page.getByLabel(/Название проекта/)).toHaveValue(editing ? PROJECT.name : "");
+    await expect(page.getByText("Восстановлен несохранённый черновик.")).toHaveCount(0);
+    await expect(page.getByLabel("Сумма, тыс. ₽")).toHaveCount(editing ? 2 : 0);
+
+    state.userId = USER.id;
+    await page.goto(url);
+    await expect(page.getByText("Восстановлен несохранённый черновик.")).toBeVisible();
+    await expect(page.getByLabel(/Название проекта/)).toHaveValue(name);
+    await expectFinancialRows(page);
+  });
+}
+
+test("потерянный ответ PUT с новой строкой сверяет серверную версию без повтора записи", async ({ page }) => {
+  const state = await mockApi(page, true, { saveFailures: 0, loseUpdateResponse: true });
+  await page.goto(`/projects/${PROJECT.id}`);
+  await page.getByLabel("Суть проекта").fill("Записано до обрыва связи");
+  await page.getByRole("button", { name: "Добавить финансовую строку" }).click();
+  await fillFinancialRow(financialRow(page, 2), FINANCIAL_ROWS[0]);
+  const save = page.getByRole("button", { name: "Сохранить", exact: true });
+  await save.click();
+  await expect(saveMessage(page)).toContainText("Сохранение не подтверждено");
+  expect(state.updates[0].financial_entries?.[2].id).toBeNull();
+  expect(state.current?.financial_entries[2].id).toBe(32);
+
+  await save.click();
+  await expect(page.getByText("Карточка изменилась на сервере.", { exact: false })).toBeVisible();
+  await expect(save).toBeDisabled();
+  await expect(page.getByLabel("Суть проекта")).toHaveValue("Записано до обрыва связи");
+  expect(state.updates).toHaveLength(1);
+  expect(state.reads.at(-1)).toEqual(state.current);
+  expect(state.current?.financial_entries[2].id).toBe(32);
+
+  await page.getByRole("button", { name: "Посмотреть черновик" }).click();
+  await expect(financialRow(page, 2).getByLabel("Сумма, тыс. ₽")).toHaveValue(FINANCIAL_ROWS[0].amount);
+  await expect(financialRow(page, 2).getByLabel("Сумма, тыс. ₽")).toBeDisabled();
+  await page.getByRole("button", { name: "Актуальная карточка" }).click();
+  await page.getByRole("button", { name: "Удалить черновик" }).click();
+  await expect(page.getByRole("button", { name: "Посмотреть черновик" })).toHaveCount(0);
+  await expect(save).toBeDisabled();
 });
