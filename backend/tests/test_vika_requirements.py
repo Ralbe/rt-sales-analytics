@@ -2,7 +2,9 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
+from zipfile import ZipFile
 
+import pytest
 from conftest import login
 from openpyxl import Workbook
 from project_factories import customer_payload
@@ -205,3 +207,70 @@ def test_import_rejects_negative_finance_and_non_admin(client, db):
     assert client.post(f"/api/project-imports/{data['id']}/commit").status_code == 422
     login(client, db, "analyst@example.com")
     assert client.get("/api/project-imports").status_code == 403
+
+
+@pytest.mark.parametrize("field, value, message", [
+    ("январь", "=100+25.125", "формула без сохранённого значения"),
+    ("январь", "1e1000000", "Превышена допустимая сумма проекта"),
+    ("январь", "#REF!", "Месячные суммы должны быть неотрицательными"),
+    ("Год реализации", 0, "Год реализации должен быть от 1900 до 2200"),
+    ("Статус", "А" * 1001, "не более 1000 символов"),
+])
+def test_import_rejects_rows_that_would_lose_data(client, db, field, value, message):
+    login(client, db, "admin@example.com")
+    stage = db.scalar(select(ReferenceValue.name).where(ReferenceValue.category == "customer_stage"))
+    book = Workbook()
+    book.active.title = "Список проектов"
+    book.active.append(["Клиент", "Описание проекта", "Этап", field])
+    book.active.append(["Import customer", "Import project", stage, value])
+    data = BytesIO()
+    book.save(data)
+    response = client.post("/api/project-imports/preview", params={"filename": "bad.xlsx", "header_row": 1},
+                           content=data.getvalue())
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "invalid"
+    assert result["errors"][0]["row"] == 2
+    assert message in result["errors"][0]["message"]
+    assert client.post(f"/api/project-imports/{result['id']}/commit").status_code == 422
+
+
+def test_import_accepts_saved_formula_value(client, db):
+    login(client, db, "admin@example.com")
+    stage = db.scalar(select(ReferenceValue.name).where(ReferenceValue.category == "customer_stage"))
+    data = BytesIO()
+    with ZipFile(BytesIO(workbook(stage, "=100+25.125"))) as original, ZipFile(data, "w") as edited:
+        for item in original.infolist():
+            contents = original.read(item)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                contents = contents.replace(b"<v />", b"<v>125.125</v>").replace(b"<v></v>", b"<v>125.125</v>")
+            edited.writestr(item, contents)
+    response = client.post("/api/project-imports/preview", params={"filename": "cached.xlsx", "header_row": 1},
+                           content=data.getvalue())
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "preview"
+    result = client.post(f"/api/project-imports/{response.json()['id']}/commit").json()
+    project = db.get(Project, result["items"][0]["project_id"])
+    assert project.amount == Decimal("125125.00")
+    assert project.financial_entries[0].amount == Decimal("125.125")
+
+
+def test_import_unmapped_month_ignores_data_without_header(client, db):
+    login(client, db, "admin@example.com")
+    stage = db.scalar(select(ReferenceValue.name).where(ReferenceValue.category == "customer_stage"))
+    book = Workbook()
+    book.active.title = "Список проектов"
+    book.active.append(["Клиент", "Описание проекта", "Этап", "январь"])
+    book.active.append(["Import customer", "Import project", stage, 150])
+    book.active.cell(2, 100, 567.123)
+    data = BytesIO()
+    book.save(data)
+    response = client.post("/api/project-imports/preview", params={
+        "filename": "mapping.xlsx", "header_row": 1, "mapping": '{"январь":""}',
+    }, content=data.getvalue())
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "preview"
+    result = client.post(f"/api/project-imports/{response.json()['id']}/commit").json()
+    project = db.get(Project, result["items"][0]["project_id"])
+    assert project.amount == Decimal("0.00")
+    assert project.financial_entries == []

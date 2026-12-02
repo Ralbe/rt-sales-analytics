@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { usePopupPosition } from "@/lib/usePopupPosition";
 import type { ChartKind, DashboardFilters, Widget } from "@/lib/types";
 
 import { CHARTS } from "./catalog";
@@ -22,7 +23,7 @@ export function WidgetCard({ widget, filters, editable, onChange, onConfigure, o
   const ref = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const [menuPosition, setMenuPosition] = useState({ left: 0, top: 0 });
+  const menuPosition = usePopupPosition(menu, triggerRef, menuRef, "end");
 
   useEffect(() => {
     if (!menu) return;
@@ -32,33 +33,6 @@ export function WidgetCard({ widget, filters, editable, onChange, onConfigure, o
     };
     document.addEventListener("mousedown", close);
     return () => document.removeEventListener("mousedown", close);
-  }, [menu]);
-
-  useLayoutEffect(() => {
-    if (!menu) return;
-    const place = () => {
-      const trigger = triggerRef.current?.getBoundingClientRect();
-      const popup = menuRef.current?.getBoundingClientRect();
-      if (!trigger || !popup) return;
-      const offsetWidth = menuRef.current?.offsetWidth ?? 0;
-      const zoom = offsetWidth > 0 ? popup.width / offsetWidth : 1;
-      const gutter = 8 * zoom;
-      const left = Math.max(gutter, Math.min(trigger.right - popup.width, window.innerWidth - popup.width - gutter));
-      const below = window.innerHeight - trigger.bottom - gutter;
-      const above = trigger.top - gutter;
-      const preferredTop = below >= popup.height || below >= above
-        ? trigger.bottom + 4 * zoom
-        : trigger.top - popup.height - 4 * zoom;
-      const top = Math.max(gutter, Math.min(preferredTop, window.innerHeight - popup.height - gutter));
-      setMenuPosition({ left: left / zoom, top: top / zoom });
-    };
-    place();
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
   }, [menu]);
 
   const charts = widget.type === "trend" || widget.type === "breakdown" ? CHARTS[widget.type] : [];

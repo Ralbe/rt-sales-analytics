@@ -3,11 +3,16 @@
 import { useEffect, useRef, useState } from "react";
 
 const STORAGE_KEY = "rt-font-settings";
+export const FONT_CHANGED_EVENT = "rt-font-changed";
 
 export const FONT_FAMILIES = [
-  { id: "brand", name: "Фирменный", css: "\"Rostelecom Basis\", Arial, \"Liberation Sans\", sans-serif" },
-  { id: "arial", name: "Arial", css: "Arial, \"Liberation Sans\", sans-serif" },
+  { id: "brand", name: "Фирменный (по умолчанию)", css: '"Rostelecom Basis", Arial, "Liberation Sans", sans-serif', face: "" },
+  { id: "inter", name: "Inter", css: '"Inter Variable", Arial, sans-serif', face: "Inter Variable" },
+  { id: "manrope", name: "Manrope", css: '"Manrope Variable", Arial, sans-serif', face: "Manrope Variable" },
+  { id: "golos-text", name: "Golos Text", css: '"Golos Text Variable", Arial, sans-serif', face: "Golos Text Variable" },
+  { id: "source-serif-4", name: "Source Serif 4", css: '"Source Serif 4 Variable", Georgia, serif', face: "Source Serif 4 Variable" },
 ] as const;
+const LEGACY_ARIAL = { id: "arial", name: "Arial (ранее выбранный)", css: 'Arial, "Liberation Sans", Helvetica, sans-serif', face: "" };
 
 export const FONT_SCALES = [
   { id: "90", name: "Мелкий", zoom: 0.9 },
@@ -18,33 +23,53 @@ export const FONT_SCALES = [
 
 type Settings = { family: string; scale: string };
 const DEFAULTS: Settings = { family: "brand", scale: "100" };
+let fontRequest = 0;
 
 function read(): Settings {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    return raw ? { ...DEFAULTS, ...JSON.parse(raw) } : DEFAULTS;
+    const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "null");
+    const family = FONT_FAMILIES.some((f) => f.id === saved?.family) || saved?.family === "arial" ? saved.family : DEFAULTS.family;
+    const scale = FONT_SCALES.some((s) => s.id === saved?.scale) ? saved.scale : DEFAULTS.scale;
+    return { family, scale };
   } catch {
     return DEFAULTS;
   }
 }
 
-function apply(settings: Settings) {
-  const family = FONT_FAMILIES.find((f) => f.id === settings.family) ?? FONT_FAMILIES[0];
-  const scale = FONT_SCALES.find((s) => s.id === settings.scale) ?? FONT_SCALES[1];
+function applyScale(scaleId: string) {
+  const scale = FONT_SCALES.find((s) => s.id === scaleId) ?? FONT_SCALES[1];
   const root = document.documentElement;
-  root.style.setProperty("--font", family.css);
-  // zoom меняет все размеры интерфейса пропорционально, включая жёстко заданные в пикселях.
   root.style.setProperty("--ui-scale", String(scale.zoom));
   root.style.setProperty("zoom", scale.zoom === 1 ? "" : String(scale.zoom));
 }
 
-/** Применяет сохранённые шрифт и размер на любой странице, включая вход. */
+async function applyFont(familyId: string) {
+  const request = ++fontRequest;
+  const family = familyId === "arial" ? LEGACY_ARIAL : FONT_FAMILIES.find((f) => f.id === familyId) ?? FONT_FAMILIES[0];
+  if (family.face) {
+    try {
+      // Загружаем кириллицу и латиницу перед обновлением canvas и SVG.
+      await document.fonts.load(`400 14px "${family.face}"`, "АаЯяABCxyz");
+    } catch {
+      // Браузер покажет запасной шрифт, если файл недоступен.
+    }
+  }
+  if (request !== fontRequest) return;
+  document.documentElement.style.setProperty("--font", family.css);
+  document.documentElement.dataset.font = family.id;
+  window.dispatchEvent(new Event(FONT_CHANGED_EVENT));
+}
+
+/** Применяет сохранённые настройки на любой странице, включая вход. */
 export function FontSettingsApplier() {
-  useEffect(() => apply(read()), []);
+  useEffect(() => {
+    const settings = read();
+    applyScale(settings.scale);
+    void applyFont(settings.family);
+  }, []);
   return null;
 }
 
-/** Выбор шрифта и размера текста; хранится в браузере пользователя. */
 export function FontSettings() {
   const [settings, setSettings] = useState<Settings>(DEFAULTS);
   const detailsRef = useRef<HTMLDetailsElement>(null);
@@ -58,8 +83,11 @@ export function FontSettings() {
   const update = (patch: Partial<Settings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
-    apply(next);
-    window.dispatchEvent(new Event("resize"));
+    if (patch.family !== undefined) void applyFont(next.family);
+    if (patch.scale !== undefined) {
+      applyScale(next.scale);
+      window.dispatchEvent(new Event("resize"));
+    }
     keepVisible();
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -68,27 +96,22 @@ export function FontSettings() {
     }
   };
   return (
-    <details
-      ref={detailsRef}
-      className="font-settings-toggle"
-      onToggle={(e) => {
-        if (e.currentTarget.open) keepVisible();
-      }}
-    >
+    <details ref={detailsRef} className="font-settings-toggle" onToggle={(e) => { if (e.currentTarget.open) keepVisible(); }}>
       <summary>Шрифт и размер текста</summary>
       <div className="font-settings">
-      <label>
-        Шрифт
-        <select className="input" value={settings.family} onChange={(e) => update({ family: e.target.value })}>
-          {FONT_FAMILIES.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-        </select>
-      </label>
-      <label>
-        Размер
-        <select className="input" value={settings.scale} onChange={(e) => update({ scale: e.target.value })}>
-          {FONT_SCALES.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
-      </label>
+        <label>
+          Шрифт
+          <select className="input" value={settings.family} onChange={(e) => update({ family: e.target.value })}>
+            {settings.family === "arial" && <option value="arial">{LEGACY_ARIAL.name}</option>}
+            {FONT_FAMILIES.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+          </select>
+        </label>
+        <label>
+          Размер
+          <select className="input" value={settings.scale} onChange={(e) => update({ scale: e.target.value })}>
+            {FONT_SCALES.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </label>
       </div>
     </details>
   );

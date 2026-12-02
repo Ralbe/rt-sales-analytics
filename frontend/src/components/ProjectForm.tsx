@@ -17,7 +17,6 @@ import { managerName } from "@/lib/reference-options";
 import { projectHistoryKey } from "@/lib/history-types";
 import type { FinancialEntry, Project } from "@/lib/types";
 
-const DRAFT_KEY = "project-draft";
 const STAGES = ["lead", "qualification", "proposal", "negotiation", "won", "lost"] as const;
 // Как Pydantic и PostgreSQL, считаем символы Unicode, а не кодовые единицы UTF-16.
 const projectText = z.string().refine((v) => Array.from(v).length <= 1000, "Не длиннее 1000 символов");
@@ -133,25 +132,53 @@ function financialRowsFromProject(project?: Project): FinancialEntry[] {
   }));
 }
 
-function loadDraft(): FormValues | null {
+type ProjectDraft = {
+  revision: string | null;
+  values: FormValues;
+  financialEntries: FinancialEntry[];
+  probabilityMode: "current" | "previous";
+};
+
+function projectRevision(project: Project): string {
+  const rowIds = project.financial_entries.map((row) => row.id ?? null);
+  return JSON.stringify([project.updated_at, rowIds.sort((a, b) => (a ?? 0) - (b ?? 0))]);
+}
+
+function projectDraftKey(userId: number, projectId?: number | string): string {
+  return `project-draft:${userId}:${projectId ?? "new"}`;
+}
+
+export function hasProjectEditDraft(userId: number, projectId: string): boolean {
+  return loadDraft(projectDraftKey(userId, projectId), false) !== null;
+}
+
+function projectDraftStorage(isNew: boolean): Storage {
+  return isNew ? window.localStorage : window.sessionStorage;
+}
+
+function loadDraft(key: string, isNew: boolean): ProjectDraft | null {
   try {
-    const raw = localStorage.getItem(DRAFT_KEY);
-    return raw ? (JSON.parse(raw) as FormValues) : null;
+    const raw = projectDraftStorage(isNew).getItem(key);
+    const draft: ProjectDraft | null = raw ? JSON.parse(raw) : null;
+    return draft?.values && Array.isArray(draft.financialEntries) ? draft : null;
   } catch {
     return null;
   }
 }
 
-function saveDraft(values: FormValues | null) {
+function saveDraft(key: string, isNew: boolean, serialized: string | null) {
   try {
-    if (values) localStorage.setItem(DRAFT_KEY, JSON.stringify(values));
-    else localStorage.removeItem(DRAFT_KEY);
+    const storage = projectDraftStorage(isNew);
+    if (serialized !== null) storage.setItem(key, serialized);
+    else storage.removeItem(key);
   } catch {
-    /* хранилище недоступно — черновик просто не сохраняется */
+    /* хранилище недоступно */
   }
 }
 
-export function ProjectForm({ project, readOnly = false }: { project?: Project; readOnly?: boolean }) {
+export function ProjectForm({ project, readOnly = false, draftPending = false }: {
+  project?: Project; readOnly?: boolean; draftPending?: boolean;
+}) {
   const refsQuery = useRefs();
   // Ждём справочники: иначе выпадающие списки не смогут показать восстановленные значения
   return (
@@ -163,12 +190,14 @@ export function ProjectForm({ project, readOnly = false }: { project?: Project; 
         empty={refsQuery.data?.services.length === 0}
         emptyText="В справочнике пока нет доступных услуг."
       />
-      {refsQuery.data && <ProjectFormInner project={project} readOnly={readOnly} />}
+      {refsQuery.data && <ProjectFormInner project={project} readOnly={readOnly} draftPending={draftPending} />}
     </>
   );
 }
 
-function ProjectFormInner({ project, readOnly: forcedReadOnly }: { project?: Project; readOnly: boolean }) {
+function ProjectFormInner({ project, readOnly: forcedReadOnly, draftPending }: {
+  project?: Project; readOnly: boolean; draftPending: boolean;
+}) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { data: me } = useMe();
@@ -181,8 +210,12 @@ function ProjectFormInner({ project, readOnly: forcedReadOnly }: { project?: Pro
 
   const [formError, setFormError] = useState<string | null>(null);
   const [nameTaken, setNameTaken] = useState(false);
+  const draftKey = me ? projectDraftKey(me.id, project?.id) : null;
+  const [loadedDraftKey, setLoadedDraftKey] = useState<string | null>(null);
   const [draftRestored, setDraftRestored] = useState(false);
-  const draftLoadedRef = useRef(false);
+  const [reviewDraft, setReviewDraft] = useState<ProjectDraft | null>(null);
+  const [viewingDraft, setViewingDraft] = useState(false);
+  const [unconfirmedUpdate, setUnconfirmedUpdate] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [pendingProjectId, setPendingProjectId] = useState<number | null>(null);
   const [probabilityMode, setProbabilityMode] = useState<"current" | "previous">("current");
@@ -190,6 +223,8 @@ function ProjectFormInner({ project, readOnly: forcedReadOnly }: { project?: Pro
   const savedSegmentRef = useRef(project?.segment);
   const savedManagerRef = useRef(project?.manager.id);
   const savedYearRef = useRef(project?.implementation_year ?? null);
+  const savedProjectRef = useRef(project);
+  const savedRevisionRef = useRef(project ? projectRevision(project) : null);
   const savingRef = useRef(false);
   const persistedId = project?.id ?? pendingProjectId;
   const financialBaseline = useRef(financialRowsFromProject(project));
@@ -205,48 +240,59 @@ function ProjectFormInner({ project, readOnly: forcedReadOnly }: { project?: Pro
   const { errors, isSubmitting, isDirty, touchedFields } = formState;
   const hasUnsavedChanges = isDirty || financialDirty;
 
+  const resetBaseline = useCallback((saved?: Project) => {
+    savedProjectRef.current = saved;
+    savedSegmentRef.current = saved?.segment;
+    savedManagerRef.current = saved?.manager.id;
+    savedYearRef.current = saved?.implementation_year ?? null;
+    savedRevisionRef.current = saved ? projectRevision(saved) : null;
+    financialBaseline.current = financialRowsFromProject(saved);
+    setFinancialEntries(financialBaseline.current);
+    setProbabilityMode("current");
+    reset(fromProject(saved, me?.id));
+  }, [me?.id, reset]);
+
   // Фоновое обновление не должно затирать несохранённый ввод.
   useEffect(() => {
-    if (!project || hasUnsavedChanges || isSubmitting) return;
-    savedSegmentRef.current = project.segment;
-    savedManagerRef.current = project.manager.id;
-    savedYearRef.current = project.implementation_year ?? null;
-    financialBaseline.current = financialRowsFromProject(project);
-    setFinancialEntries(financialBaseline.current);
-    reset(fromProject(project));
-  }, [project, hasUnsavedChanges, isSubmitting, reset]);
-
-  // Восстановление черновика новой карточки
-  useEffect(() => {
-    if (!isNew || !me || !refs || draftLoadedRef.current) return;
-    draftLoadedRef.current = true;
-    const draft = loadDraft();
-    if (draft) {
-      // Старый черновик не переносит шестистадийную схему в новый проект.
-      const stage = refs?.customer_stages.find((item) => String(item.id) === draft.customer_stage_id);
-      const managerId = isUser ? String(me.id) : refs.managers.some((item) => String(item.id) === draft.manager_id) ? draft.manager_id : "";
-      reset({ ...draft, segment_id: typeof draft.segment_id === "string" ? draft.segment_id : "", manager_id: managerId, stage: "", probability: stage ? String(stage.probability) : "" }, { keepDefaultValues: true });
-      setDraftRestored(true);
+    if (project && project !== savedProjectRef.current && !hasUnsavedChanges && !isSubmitting && !viewingDraft) {
+      resetBaseline(project);
     }
-  }, [isNew, isUser, me, refs, reset]);
+  }, [project, hasUnsavedChanges, isSubmitting, viewingDraft, resetBaseline]);
 
+  useEffect(() => {
+    if (readOnly || draftPending || !me || !refs || !draftKey || loadedDraftKey === draftKey) return;
+    setLoadedDraftKey(draftKey);
+    const draft = loadDraft(draftKey, isNew);
+    if (!draft) return;
+    if (draft.revision !== savedRevisionRef.current) {
+      setReviewDraft(draft);
+      return;
+    }
+    let draftValues = { ...fromProject(project, me.id), ...draft.values };
+    if (isNew) {
+      const stage = refs.customer_stages.find((item) => String(item.id) === draftValues.customer_stage_id);
+      const managerId = isUser ? String(me.id) : refs.managers.some((item) => String(item.id) === draftValues.manager_id) ? draftValues.manager_id : "";
+      draftValues = { ...draftValues, manager_id: managerId, stage: "", probability: stage ? String(stage.probability) : "" };
+    }
+    reset(draftValues, { keepDefaultValues: true });
+    setFinancialEntries(draft.financialEntries);
+    setProbabilityMode(draft.probabilityMode);
+    setDraftRestored(true);
+  }, [draftKey, draftPending, isNew, isUser, loadedDraftKey, me, project, readOnly, refs, reset]);
+
+  const editingLocked = readOnly || draftPending || isSubmitting || reviewDraft !== null;
   const values = watch();
   const submittedRef = useRef(false);
+  const snapshot = (values: FormValues): ProjectDraft => ({
+    revision: savedRevisionRef.current, values, financialEntries, probabilityMode,
+  });
+  const serializedDraft = hasUnsavedChanges ? JSON.stringify(snapshot(values)) : null;
 
-  // Автосохранение черновика нового проекта: только на правки полей (reset сюда не попадает)
   useEffect(() => {
-    if (!isNew) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const sub = watch((_, { name }) => {
-      if (!name) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => !submittedRef.current && saveDraft(getValues()), 500);
-    });
-    return () => {
-      clearTimeout(timer);
-      sub.unsubscribe();
-    };
-  }, [isNew, watch, getValues]);
+    if (!readOnly && draftKey && loadedDraftKey === draftKey && !reviewDraft && !submittedRef.current) {
+      saveDraft(draftKey, isNew, serializedDraft);
+    }
+  }, [draftKey, isNew, loadedDraftKey, readOnly, reviewDraft, serializedDraft]);
 
   // Проверка дубля «клиент + название» во время ввода, а не после отправки
   const checkName = useCallback(async () => {
@@ -286,7 +332,7 @@ function ProjectFormInner({ project, readOnly: forcedReadOnly }: { project?: Pro
 
   const submit = handleSubmit(async (v) => {
     setFormError(null);
-    if (nameTaken) return;
+    if (readOnly || draftPending || nameTaken || reviewDraft) return;
     const projectId = project?.id ?? persistedIdRef.current;
     const sendFinancialEntries = projectId === undefined || financialDirty;
     const invalidEntry = sendFinancialEntries && financialEntries.find((entry) =>
@@ -362,16 +408,41 @@ function ProjectFormInner({ project, readOnly: forcedReadOnly }: { project?: Pro
         cost_type_id: entry.kind === "cost" ? Number(entry.cost_type_id) : null,
       })) } : {}),
     };
+    const draft = snapshot(getValues());
+    if (draftKey) saveDraft(draftKey, isNew, JSON.stringify(draft));
+    if (projectId && unconfirmedUpdate) {
+      try {
+        const latest = await api<Project>(`/projects/${projectId}`, { cache: "no-store" });
+        if (projectRevision(latest) !== draft.revision) {
+          const projectKey = ["project", String(projectId)];
+          await queryClient.cancelQueries({ queryKey: projectKey, exact: true });
+          queryClient.setQueryData(projectKey, latest);
+          setReviewDraft(draft);
+          setDraftRestored(false);
+          setUnconfirmedUpdate(false);
+          resetBaseline(latest);
+          return;
+        }
+        setUnconfirmedUpdate(false);
+      } catch {
+        setFormError("Не удалось проверить сохранение проекта. Повторите проверку, когда связь восстановится.");
+        return;
+      }
+    }
     let saved: Project;
     try {
       saved = projectId
         ? await put<Project>(`/projects/${projectId}`, body)
         : await post<Project>("/projects", body);
     } catch (e) {
-      const uncertainCreation = !projectId && (!(e instanceof ApiError) || e.status === 0 || e.status >= 500 || (e.status >= 200 && e.status < 300))
-        ? "Не удалось подтвердить создание проекта. Проверьте список проектов перед повтором: проект мог быть создан. "
+      const uncertain = !(e instanceof ApiError) || e.status === 0 || e.status >= 500 || (e.status >= 200 && e.status < 300);
+      const warning = uncertain
+        ? projectId
+          ? "Сохранение не подтверждено. При повторе сначала проверим состояние проекта. "
+          : "Не удалось подтвердить создание проекта. Проверьте список проектов перед повтором: проект мог быть создан. "
         : "";
-      if (!(e instanceof ApiError)) return setFormError(uncertainCreation + "Сервер недоступен, попробуйте ещё раз");
+      if (uncertain && projectId) setUnconfirmedUpdate(true);
+      if (!(e instanceof ApiError)) return setFormError(warning + "Сервер недоступен, попробуйте ещё раз");
       const fields = Object.entries(e.fields);
       const financialErrors: string[] = [];
       fields.forEach(([f, message]) => {
@@ -379,49 +450,58 @@ function ProjectFormInner({ project, readOnly: forcedReadOnly }: { project?: Pro
         if (field in v) setError(field as keyof FormValues, { type: "server", message });
         else financialErrors.push(message);
       });
-      if (uncertainCreation || !fields.length || financialErrors.length) {
-        setFormError(uncertainCreation + (financialErrors.length ? financialErrors.join(". ") : e.message));
+      if (warning || !fields.length || financialErrors.length) {
+        setFormError(warning + (financialErrors.length ? financialErrors.join(". ") : e.message));
       }
       return;
     }
 
     // Ответ атомарного сохранения подтверждает и карточку, и полный список финансов.
     persistedIdRef.current = saved.id;
-    savedSegmentRef.current = saved.segment;
-    savedManagerRef.current = saved.manager.id;
-    savedYearRef.current = saved.implementation_year ?? null;
     if (isNew) setPendingProjectId(saved.id);
     const projectKey = ["project", String(saved.id)];
     await queryClient.cancelQueries({ queryKey: projectKey, exact: true });
     queryClient.setQueryData(projectKey, saved);
-    financialBaseline.current = financialRowsFromProject(saved);
-    setFinancialEntries(financialBaseline.current);
-    setProbabilityMode("current");
-    reset(fromProject(saved));
+    resetBaseline(saved);
+    setDraftRestored(false);
+    if (draftKey) saveDraft(draftKey, isNew, null);
     setSavedAt(new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }));
     if (isNew) {
       submittedRef.current = true;
-      saveDraft(null);
       router.replace(`/projects/${saved.id}`);
     }
-    // Ошибка фонового чтения не меняет результат уже подтверждённой записи.
+    // /refs includes historical managers from visible projects. Recheck access and
+    // manager filters on creation or reassignment; other edits do not change them.
+    const sameManager = project && project.manager.id === saved.manager.id;
     void queryClient.invalidateQueries({
-      predicate: (query) => query.queryKey[0] !== "project-history" &&
-        !(query.queryKey[0] === "project" && String(query.queryKey[1]) === String(saved.id)),
+      predicate: ({ queryKey: [key, id] }) => {
+        if (key === "project-history") return false;
+        if (key === "project" && String(id) === String(saved.id)) return false;
+        return !sameManager || (key !== "refs" && key !== "me" && key !== "dashboards");
+      },
     }).catch(() => undefined);
     void queryClient.invalidateQueries({ queryKey: projectHistoryKey(saved.id) }).catch(() => undefined);
   });
 
   const clearDraft = () => {
-    setPendingProjectId(null);
-    persistedIdRef.current = undefined;
-    savedSegmentRef.current = undefined;
-    savedManagerRef.current = undefined;
-    savedYearRef.current = null;
+    if (draftKey) saveDraft(draftKey, isNew, null);
     setFormError(null);
-    saveDraft(null);
-    reset(fromProject(undefined, me?.id));
     setDraftRestored(false);
+    setReviewDraft(null);
+    setViewingDraft(false);
+    setUnconfirmedUpdate(false);
+    resetBaseline(project);
+  };
+
+  const toggleDraftView = () => {
+    if (!reviewDraft) return;
+    if (viewingDraft) resetBaseline(project);
+    else {
+      reset(reviewDraft.values);
+      setFinancialEntries(reviewDraft.financialEntries);
+      setProbabilityMode(reviewDraft.probabilityMode);
+    }
+    setViewingDraft(!viewingDraft);
   };
 
   const savedSegment = savedSegmentRef.current;
@@ -461,15 +541,22 @@ function ProjectFormInner({ project, readOnly: forcedReadOnly }: { project?: Pro
       savingRef.current = true;
       void submit(event).finally(() => { savingRef.current = false; });
     }} noValidate className="card" style={{ display: "flex", flexDirection: "column" }}>
-      {draftRestored && (
-        <div className="alert info" style={{ margin: "14px 20px 0", display: "flex", gap: 10, alignItems: "center" }}>
-          Восстановлен несохранённый черновик.
+      {(draftRestored || reviewDraft) && (
+        <div className="alert info" role="status" style={{ margin: "14px 20px 0", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          {reviewDraft
+            ? "Карточка изменилась на сервере. Сверьте черновик с актуальной карточкой."
+            : "Восстановлен несохранённый черновик."}
+          {reviewDraft && (
+            <button type="button" className="btn small" onClick={toggleDraftView}>
+              {viewingDraft ? "Актуальная карточка" : "Посмотреть черновик"}
+            </button>
+          )}
           <button type="button" className="btn small" disabled={readOnly || isSubmitting} onClick={clearDraft}>
-            Начать заново
+            {reviewDraft ? "Удалить черновик" : "Начать заново"}
           </button>
         </div>
       )}
-      <fieldset disabled={readOnly || isSubmitting} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+      <fieldset disabled={editingLocked} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
         <div className="form-grid">
           <div className="col">
             <div className={`field ${err("name") || nameTaken ? "has-error" : ""}`}>
@@ -864,7 +951,7 @@ function ProjectFormInner({ project, readOnly: forcedReadOnly }: { project?: Pro
         </div>
       </fieldset>
 
-      <fieldset className="fieldset" disabled={readOnly || isSubmitting}>
+      <fieldset className="fieldset" disabled={editingLocked}>
         <legend>{label("financial_entries")}</legend>
         <p className="hint">Суммы в тыс. ₽, без пересчёта НДС.</p>
         {financialEntries.map((entry, index) => {
@@ -901,20 +988,20 @@ function ProjectFormInner({ project, readOnly: forcedReadOnly }: { project?: Pro
       </fieldset>
 
       <div className="form-footer">
-        {formError && <span className="alert">{formError}</span>}
+        {formError && <span className="alert" role="alert">{formError}</span>}
         {!formError && errorCount > 0 && (
           <span className="error" style={{ color: "var(--bad)", fontSize: 13 }}>
             Исправьте поля, отмеченные красным: {errorCount}
           </span>
         )}
         {savedAt && !hasUnsavedChanges && !isSubmitting && <span className="ok" style={{ color: "var(--good)" }}>Сохранено в {savedAt}</span>}
-        {isNew && isDirty && <span className="muted" style={{ fontSize: 12 }}>Черновик сохраняется автоматически</span>}
+        {isNew && hasUnsavedChanges && <span className="muted" style={{ fontSize: 12 }}>Черновик сохраняется автоматически</span>}
         <div className="spacer" />
         <button type="button" className="btn" onClick={() => router.push("/projects")}>
           К списку
         </button>
         {!readOnly && (
-          <button type="submit" className="btn primary" disabled={isSubmitting || nameTaken || (!isNew && !hasUnsavedChanges)}>
+          <button type="submit" className="btn primary" disabled={editingLocked || nameTaken || (!isNew && !hasUnsavedChanges)}>
             {isSubmitting ? "Сохраняем…" : isNew ? pendingProjectId ? "Повторить сохранение" : "Создать проект" : "Сохранить"}
           </button>
         )}
