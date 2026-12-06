@@ -133,18 +133,19 @@ Prometheus ◄── /metrics ── FastAPI;  Grafana ◄── Prometheus
 
 ## Локальная разработка без Docker
 
-Пример для bash. В PowerShell активация окружения — `.venv\Scripts\Activate.ps1`, переменные среды задаются через `$env:DATABASE_URL` и `$env:REDIS_URL`.
+Установите [uv](https://docs.astral.sh/uv/getting-started/installation/) версии 0.13.7 или новее в серии 0.13. Версия Python закреплена в `backend/.python-version`. В PowerShell вместо `export` задайте переменные через `$env:DATABASE_URL` и `$env:REDIS_URL`.
 
 ```bash
 cd backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements-dev.txt
+uv sync --locked
 # нужен PostgreSQL; для быстрой пробы можно SQLite:
 export DATABASE_URL=sqlite:///dev.db REDIS_URL=
-alembic upgrade head && python -m app.seed
-uvicorn app.main:app --reload --port 8000
+uv run --locked alembic upgrade head
+uv run --locked python -m app.seed
+uv run --locked uvicorn app.main:app --reload --port 8000
 ```
+
+Управляйте зависимостями из `backend/` командами `uv add` и `uv remove`. Для инструментов разработки используйте `uv add --dev`. Сохраняйте изменения `pyproject.toml` и `uv.lock` вместе. Docker устанавливает из того же файла только зависимости приложения.
 
 ```bash
 cd frontend
@@ -157,7 +158,7 @@ npm run dev     # http://localhost:3000, /api проксируется на 127.
 ## Тесты и проверки
 
 ```bash
-(cd backend && pytest -q && ruff check app tests)
+(cd backend && uv run --locked pytest -q && uv run --locked ruff check app tests)
 (cd frontend && npm run typecheck && npm run lint && npm run build)
 ```
 

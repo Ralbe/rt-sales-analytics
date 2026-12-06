@@ -1,4 +1,4 @@
-"""Run: cd backend && PYTHONPATH=. .venv/bin/python scripts/benchmark_registry_history.py
+"""Run: cd backend && PYTHONPATH=. uv run --locked python scripts/benchmark_registry_history.py
 
 Uses an in-memory SQLite database and synthetic seed data; no application database is touched.
 """
