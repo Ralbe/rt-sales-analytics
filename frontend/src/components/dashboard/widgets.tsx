@@ -86,33 +86,42 @@ export function TrendWidget({ widget, filters }: Props) {
   const { metric = "funnel", year = new Date().getFullYear(), months = Array.from({ length: 12 }, (_, i) => i + 1) } = widget.config;
   const q = useQuery({
     queryKey: widgetQueryKey(widget, filters),
-    queryFn: () => api<TrendResponse>("/analytics/trend-monthly", { query: { ...filterQuery(filters), metric, year, months } }),
+    queryFn: () => api<TrendResponse>("/analytics/trend-monthly", { query: { ...filterQuery(filters), metric, year, months, model: widget.config.forecast_model ?? "linear" } }),
   });
   if (!q.data) return <State loading={q.isLoading} error={q.error} />;
   return <TrendView widget={widget} data={q.data} />;
 }
 
-/** Фактическая динамика проектов в работе; прогноз по решению заказчика не строится. */
 export function TrendView({ widget, data, printable = false }: { widget: Widget; data: TrendResponse; printable?: boolean }) {
   const { metric = "funnel", chart = "line" } = widget.config;
-  const { history } = data;
+  const { history, forecast } = data;
   const f = fmt(metric);
-  const scale = chartMoney(history.map((p) => p.value));
+  const points = [...history, ...forecast];
+  const scale = chartMoney(points.map((p) => p.value));
   const option: EChartsOption = {
-    grid: { left: 8, right: 24, top: 32, bottom: 8, containLabel: true },
+    legend: { top: 0, right: 20, data: forecast.length ? ["Факт", "Прогноз"] : ["Факт"] },
+    grid: { left: 8, right: 24, top: 40, bottom: 8, containLabel: true },
     tooltip: { trigger: "axis", valueFormatter: (v) => (v === null || v === undefined ? "—" : f(Number(v))) },
     xAxis: {
-      type: "category", data: history.map((p) => date(p.date).slice(3)), boundaryGap: chart === "bar",
+      type: "category", data: points.map((p) => date(p.date).slice(3)), boundaryGap: chart === "bar",
       axisLabel: { hideOverlap: true },
     },
     yAxis: { type: "value", name: isMoney(metric) ? scale.unit : "проектов", nameTextStyle: { align: "left" }, axisLabel: { formatter: (v: number) => isMoney(metric) ? scale.format(v) : count(v) } },
     series: [{
-      name: metric === "projects" ? "Проектов в работе" : "Сумма проектов в работе",
+      name: "Факт",
       type: chart === "bar" ? "bar" : "line",
       data: history.map((p) => p.value),
       showSymbol: false,
       smooth: true,
       areaStyle: chart === "bar" ? undefined : { opacity: 0.08 },
+    }, {
+      name: "Прогноз",
+      type: "line",
+      data: forecast.length && history.length
+        ? [...history.slice(1).map(() => null), history[history.length - 1].value, ...forecast.map((p) => p.value)]
+        : [],
+      lineStyle: { type: "dashed", width: 2 },
+      showSymbol: false,
     }],
   };
   return (

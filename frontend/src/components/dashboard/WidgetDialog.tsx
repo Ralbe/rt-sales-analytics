@@ -93,6 +93,15 @@ export function WidgetDialog({ widget, onSave, onClose }: Props) {
 
         {type === "trend" && (
           <div className="form-grid">
+            <label className="field">Модель прогноза
+              <select className="select" value={config.forecast_model ?? "linear"}
+                onChange={(e) => set({ forecast_model: e.target.value as WidgetConfig["forecast_model"] })}>
+                <option value="none">Без расчётов (только факт)</option>
+                <option value="probability">С расчётом вероятности</option>
+                <option value="linear">Линейная регрессия</option>
+                <option value="exponential">Экспоненциальное сглаживание</option>
+              </select>
+            </label>
             <label className="field">Год
               <input className="input" type="number" min={1900} max={2200} required
                 value={config.year ?? new Date().getFullYear()} onChange={(e) => set({ year: Number(e.target.value) })} />

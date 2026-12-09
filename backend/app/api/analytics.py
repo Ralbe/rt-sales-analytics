@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -171,6 +171,7 @@ def project_failures(
 def trend_monthly(
     year: int = Query(ge=1900, le=2200),
     months: list[int] = Query(default=list(range(1, 13))),
+    model: Literal["none", "probability", "linear", "exponential"] = "linear",
     metric: TrendMetric = "funnel",
     f: Filters = Depends(get_filters),
     db: Session = Depends(get_db),
@@ -178,5 +179,5 @@ def trend_monthly(
     if not months or len(months) > 12 or any(m < 1 or m > 12 for m in months):
         raise HTTPException(422, "Укажите месяцы от 1 до 12")
     d = date.today()
-    return cached("trend_monthly", f, lambda: analytics.monthly_trend(db, f, year, months, metric, d),
-                  year=year, months=sorted(set(months)), metric=metric, as_of=d)
+    return cached("trend_monthly_forecast", f, lambda: analytics.monthly_trend(db, f, year, months, metric, d, model),
+                  year=year, months=sorted(set(months)), metric=metric, as_of=d, model=model)

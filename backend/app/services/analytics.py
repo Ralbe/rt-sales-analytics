@@ -67,11 +67,12 @@ def load_frame(db: Session, f: Filters) -> pd.DataFrame:
         Project.service_id,
         Project.manager_id,
         segment_id.label("segment_id"),
+        Project.probability,
     ).join(Client, Client.id == Project.client_id).where(
         Project.archived_at.is_(None), Project.stage_scheme == "legacy",
     )
     q = _apply_filters(q, f, segment_id)
-    columns = ["id", "amount", "stage", "start_date", "closed_at", "service_id", "manager_id", "segment_id"]
+    columns = ["id", "amount", "stage", "start_date", "closed_at", "service_id", "manager_id", "segment_id", "probability"]
     rows = list(db.execute(q).all()) + _customer_rows(db, f)
     df = pd.DataFrame(rows, columns=columns)
     df["amount"] = df["amount"].astype(float)
@@ -114,10 +115,10 @@ def _customer_rows(db: Session, f: Filters) -> list[tuple]:
             timeline = stage_timeline(p, events.get(p.id, []))
             reached = next((at for at, stage_id in reversed(timeline) if stage_id == p.customer_stage_id), None)
             closed = max(_day(reached), p.start_date) if reached is not None else p.start_date
-            rows.append((p.id, p.amount, Stage.won.value, p.start_date, closed, p.service_id, p.manager_id, segment))
+            rows.append((p.id, p.amount, Stage.won.value, p.start_date, closed, p.service_id, p.manager_id, segment, p.probability))
         else:
             stage = customer_stage_key(p.customer_stage_id)
-            rows.append((p.id, p.amount, stage, p.start_date, None, p.service_id, p.manager_id, segment))
+            rows.append((p.id, p.amount, stage, p.start_date, None, p.service_id, p.manager_id, segment, p.probability))
     return rows
 
 
@@ -255,7 +256,8 @@ def breakdown(db: Session, f: Filters, as_of: date, group_by: str, metric: str) 
     return {"metric": metric, "group_by": group_by, "items": items, **STAGE_SCOPE}
 
 
-def monthly_trend(db: Session, f: Filters, year: int, months: list[int], metric: str, as_of: date) -> dict:
+def monthly_trend(db: Session, f: Filters, year: int, months: list[int], metric: str, as_of: date,
+                  model: str = "linear") -> dict:
     """Остаток проектов на конец месяца; текущий месяц — на дату расчёта."""
     from calendar import monthrange
 
@@ -268,4 +270,30 @@ def monthly_trend(db: Session, f: Filters, year: int, months: list[int], metric:
         end = min(date(year, month, monthrange(year, month)[1]), as_of)
         value = float(_metric_values(df, end, metric).sum())
         history.append({"date": start, "value": round(value, 2)})
-    return {"metric": metric, "history": history, "forecast": [], "method": "month_end", **STAGE_SCOPE}
+    future = []
+    if history and not df.empty and model != "none":
+        last = pd.Timestamp(history[-1]["date"])
+        balances = []
+        for month_start in pd.date_range(end=last, periods=6, freq="MS"):
+            month_end = min((month_start + pd.offsets.MonthEnd()).date(), as_of)
+            balances.append(float(_metric_values(df, month_end, metric).sum()))
+        if model == "linear":
+            predictions, bands, _ = forecast(pd.Series(balances), 3)
+        elif model == "exponential":
+            level = pd.Series(balances).ewm(alpha=0.3, adjust=False).mean().iloc[-1]
+            predictions, bands = np.repeat(level, 3), np.zeros(3)
+        elif model == "probability":
+            values = _metric_values(df, min((last + pd.offsets.MonthEnd()).date(), as_of), metric)
+            weighted = (values * df.loc[values.index, "probability"].astype(float) / 100).sum()
+            predictions, bands = np.repeat(weighted, 3), np.zeros(3)
+        else:
+            raise ValueError("Unknown forecast model")
+        digits = 0 if metric == "projects" and model != "probability" else 2
+        for step, (value, band) in enumerate(zip(predictions, bands, strict=True), start=1):
+            future.append({
+                "date": (last + pd.DateOffset(months=step)).date(),
+                "value": round(max(0.0, float(value)), digits),
+                "lower": round(max(0.0, float(value - band)), digits),
+                "upper": round(max(0.0, float(value + band)), digits),
+            })
+    return {"metric": metric, "history": history, "forecast": future, "method": model, **STAGE_SCOPE}

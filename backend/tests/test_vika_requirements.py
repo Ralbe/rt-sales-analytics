@@ -274,3 +274,24 @@ def test_import_unmapped_month_ignores_data_without_header(client, db):
     project = db.get(Project, result["items"][0]["project_id"])
     assert project.amount == Decimal("0.00")
     assert project.financial_entries == []
+
+
+def test_monthly_models_use_the_same_history(monkeypatch):
+    import pandas as pd
+
+    from app.services import analytics
+
+    frame = pd.DataFrame({
+        "start_date": pd.date_range("2025-01-01", periods=6, freq="MS"),
+        "closed_at": pd.to_datetime([None] * 6),
+        "amount": [100.0] * 6, "probability": [50] * 6,
+    })
+    monkeypatch.setattr(analytics, "load_frame", lambda db, filters: frame)
+    results = {model: analytics.monthly_trend(None, analytics.Filters(), 2025, [6], "funnel",
+                                             date(2025, 6, 30), model)
+               for model in ("none", "probability", "linear", "exponential")}
+    assert all(result["history"] == [{"date": date(2025, 6, 1), "value": 600}] for result in results.values())
+    assert results["none"]["forecast"] == []
+    for model, expected in (("probability", [300] * 3), ("linear", [700, 800, 900]),
+                            ("exponential", [405.88] * 3)):
+        assert [point["value"] for point in results[model]["forecast"]] == expected

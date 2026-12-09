@@ -158,6 +158,7 @@ export type WidgetType = "kpi" | "trend" | "breakdown" | "projects" | "profit" |
 export type ChartKind = "bar" | "hbar" | "donut" | "pie" | "line" | "table";
 
 export interface WidgetConfig {
+  forecast_model?: "none" | "probability" | "linear" | "exponential";
   metric?: KpiKey;
   group_by?: GroupBy;
   chart?: ChartKind;
