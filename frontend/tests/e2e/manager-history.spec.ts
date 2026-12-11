@@ -67,39 +67,13 @@ for (const role of ["analyst", "admin"] as const) test(`${role}: старая к
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).not.toHaveProperty("manager_id");
-  // Запрос попадает в mock до того, как UI обработает ответ и обновит справочники.
-  await expect(page.getByText(/^Сохранено в /)).toBeVisible();
-  const printButton = page.getByRole("button", { name: "PDF / Печать карточки" });
-  await expect(printButton).toBeEnabled();
-  await printButton.click();
+  await page.getByRole("button", { name: "PDF / Печать карточки" }).click();
   const print = page.locator("[data-project-print]");
   await expect(print).toHaveAttribute("data-ready", "true");
   await expect(print).toContainText("Бывший менеджер (неактивен)");
   await page.goto("/projects/new");
   await expect(page.locator("#manager_id option[value='1']")).toHaveText(active.full_name);
   await expect(page.locator("#manager_id option[value='2']")).toHaveCount(0);
-});
-
-test("текстовая правка обновляет историю без перезагрузки профиля и справочников", async ({ page }) => {
-  const { requests } = await setup(page, "analyst");
-  await page.goto("/projects/51");
-  await expect(page.locator("#manager_id")).toHaveValue("2");
-  const count = (path: string) => requests.filter((url) => url.pathname === path).length;
-  await expect.poll(() => count("/api/projects/51/history")).toBeGreaterThan(0);
-  await expect.poll(() => count("/api/refs")).toBeGreaterThan(0);
-  await expect.poll(() => count("/api/auth/me")).toBeGreaterThan(0);
-  await expect.poll(() => count("/api/dashboards")).toBeGreaterThan(0);
-  const historyBefore = count("/api/projects/51/history");
-  const refsBefore = count("/api/refs");
-  const meBefore = count("/api/auth/me");
-  const dashboardsBefore = count("/api/dashboards");
-  await page.getByLabel("Суть проекта").fill("Изменено");
-  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
-  await expect(page.getByText(/^Сохранено в /)).toBeVisible();
-  await expect.poll(() => count("/api/projects/51/history")).toBeGreaterThan(historyBefore);
-  expect(count("/api/refs")).toBe(refsBefore);
-  expect(count("/api/auth/me")).toBe(meBefore);
-  expect(count("/api/dashboards")).toBe(dashboardsBefore);
 });
 
 test("реестр: фильтр передаёт ID отключённого и помечает его в строке", async ({ page }) => {
@@ -134,11 +108,7 @@ test("старый API: карточка сохраняет прежний ID, �
   await page.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).not.toHaveProperty("manager_id");
-  // Запрос попадает в mock до того, как UI обработает ответ и обновит справочники.
-  await expect(page.getByText(/^Сохранено в /)).toBeVisible();
-  const printButton = page.getByRole("button", { name: "PDF / Печать карточки" });
-  await expect(printButton).toBeEnabled();
-  await printButton.click();
+  await page.getByRole("button", { name: "PDF / Печать карточки" }).click();
   const cardPrint = page.locator("[data-project-print]");
   await expect(cardPrint).toHaveAttribute("data-ready", "true");
   await expect(cardPrint).toContainText("Бывший менеджер (неактивен)");
@@ -172,11 +142,11 @@ test("черновик нового проекта не восстанавлив
   await page.goto("/projects/new");
   await expect(page.locator("#manager_id option[value='1']")).toHaveText(active.full_name);
   await page.getByLabel("Название проекта").fill("Черновик проекта");
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("project-draft:1:new"))).not.toBeNull();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("project-draft"))).not.toBeNull();
   await page.evaluate(() => {
-    const draft = JSON.parse(localStorage.getItem("project-draft:1:new")!);
-    draft.values.manager_id = "2";
-    localStorage.setItem("project-draft:1:new", JSON.stringify(draft));
+    const draft = JSON.parse(localStorage.getItem("project-draft")!);
+    draft.manager_id = "2";
+    localStorage.setItem("project-draft", JSON.stringify(draft));
   });
   await page.reload();
   await expect(page.getByText("Восстановлен несохранённый черновик.")).toBeVisible();

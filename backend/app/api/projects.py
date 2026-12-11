@@ -15,6 +15,7 @@ from app.history_schemas import ProjectHistoryPage
 from app.models import (
     AuditLog,
     Project,
+    ProjectFinancialEntry,
     Role,
     Stage,
     User,
@@ -53,7 +54,6 @@ from app.services.projects import (
     validate_financial_entries,
     xlsx_timestamp,
 )
-from app.services.projects.mutations import previous_stage_probabilities_bulk
 
 # Re-exports for backward compatibility (tests and other modules)
 _xlsx_timestamp = xlsx_timestamp
@@ -125,9 +125,8 @@ def list_projects(
     stmt = params.query(user)
     total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
     items = db.scalars(stmt.offset((page - 1) * size).limit(size)).unique().all()
-    visited = previous_stage_probabilities_bulk(db, items)
     return {
-        "items": [to_project_out_dict(p, visited_probabilities=visited.get(p.id, {})) for p in items],
+        "items": [to_project_out_dict(p) for p in items],
         "total": total,
         "page": page,
         "size": size,
@@ -160,15 +159,15 @@ def export_projects(
     return generate_projects_xlsx(projects, db)
 
 
-def _set_archived(db: Session, project_id: int, user: User, *, archived: bool) -> ProjectOut:
+def _set_archived(db: Session, project_id: int, user: User, *, archived: bool) -> dict:
     project = _get_visible(db, project_id, user, for_update=True)
     if (project.archived_at is not None) == archived:
-        return ProjectOut.model_validate(to_out(project))
+        return to_out(project)
     set_project_archived(db, project, user, archived=archived)
-    saved = _project_save_snapshot(db, project)
     db.commit()
     cache.bump("analytics")
-    return saved
+    db.refresh(project)
+    return to_out(project)
 
 
 @router.post("/{project_id}/archive", response_model=ProjectOut)
@@ -176,7 +175,7 @@ def archive_project(
     project_id: int,
     db: Session = Depends(get_db),
     user: User = Depends(require_roles(Role.admin)),
-) -> ProjectOut:
+) -> dict:
     user = lock_actor(db, user, roles={Role.admin})
     return _set_archived(db, project_id, user, archived=True)
 
@@ -186,7 +185,7 @@ def restore_project(
     project_id: int,
     db: Session = Depends(get_db),
     user: User = Depends(require_roles(Role.admin)),
-) -> ProjectOut:
+) -> dict:
     user = lock_actor(db, user, roles={Role.admin})
     return _set_archived(db, project_id, user, archived=False)
 
@@ -248,19 +247,12 @@ def get_project_history(
     return {"items": history_items(db, rows[:limit]), "limit": limit, "offset": offset, "has_more": len(rows) > limit}
 
 
-def _project_save_snapshot(db: Session, project: Project) -> ProjectOut:
-    # Материализуем также связи: после commit чтение может увидеть чужую версию.
-    db.flush()
-    db.refresh(project)
-    return ProjectOut.model_validate(to_out(project))
-
-
 @router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
 def create_project(
     data: ProjectSaveIn,
     db: Session = Depends(get_db),
     user: User = Depends(require_roles(*PROJECT_EDITORS)),
-) -> ProjectOut:
+) -> dict:
     user = lock_actor(db, user, roles=PROJECT_EDITORS)
     project = Project(cost=Decimal("0"), stage_scheme="customer")
     try:
@@ -275,7 +267,6 @@ def create_project(
         )
         if data.financial_entries is not None:
             _replace_financial_entries(db, project, data.financial_entries, references, user)
-        saved = _project_save_snapshot(db, project)
         db.commit()
     except IntegrityError:
         _check_integrity_conflict(db, data)
@@ -284,7 +275,8 @@ def create_project(
         db.rollback()
         raise
     cache.bump("analytics")
-    return saved
+    db.refresh(project)
+    return to_out(project)
 
 
 @router.put("/{project_id}", response_model=ProjectOut)
@@ -293,7 +285,7 @@ def update_project(
     data: ProjectSaveIn,
     db: Session = Depends(get_db),
     user: User = Depends(require_roles(*PROJECT_EDITORS)),
-) -> ProjectOut:
+) -> dict:
     user = lock_actor(db, user, roles=PROJECT_EDITORS)
     project = _get_visible(db, project_id, user, for_update=True)
     _require_active(project)
@@ -318,7 +310,6 @@ def update_project(
         if data.financial_entries is not None:
             finances_changed = _replace_financial_entries(db, project, data.financial_entries, references, user)
             changed = changed or finances_changed
-        saved = _project_save_snapshot(db, project)
         db.commit()
     except IntegrityError:
         _check_integrity_conflict(db, data, project_id)
@@ -328,7 +319,8 @@ def update_project(
         raise
     if changed:
         cache.bump("analytics")
-    return saved
+    db.refresh(project)
+    return to_out(project)
 
 
 @router.put("/{project_id}/financial-entries", response_model=list[ProjectFinancialEntryOut])
@@ -337,7 +329,7 @@ def replace_financial_entries(
     entries: list[ProjectFinancialEntryIn],
     db: Session = Depends(get_db),
     user: User = Depends(require_roles(*PROJECT_EDITORS)),
-) -> list[ProjectFinancialEntryOut]:
+) -> list[ProjectFinancialEntry]:
     user = lock_actor(db, user, roles=PROJECT_EDITORS)
     project = _get_visible(db, project_id, user, for_update=True)
     _require_active(project)
@@ -345,15 +337,12 @@ def replace_financial_entries(
         locked_refs = _lock_references(db, None, entries)
         references = _validate_financial_entries(entries, locked_refs, project)
         changed = _replace_financial_entries(db, project, entries, references, user)
-        if changed:
-            db.flush()
-            db.refresh(project)
-        saved = [ProjectFinancialEntryOut.model_validate(row) for row in project.financial_entries]
         if not changed:
-            return saved
+            return project.financial_entries
         db.commit()
     except Exception:
         db.rollback()
         raise
     cache.bump("analytics")
-    return saved
+    db.refresh(project)
+    return project.financial_entries

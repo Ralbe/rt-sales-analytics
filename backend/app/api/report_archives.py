@@ -1,6 +1,9 @@
+from io import BytesIO
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 from pydantic import UUID4, BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -10,7 +13,6 @@ from app.db import get_db
 from app.deps import get_current_user
 from app.models import Project, ReportArchive, Role, User
 from app.services import audit, report_builder
-from app.services.report_export import export_xlsx
 
 router = APIRouter(prefix="/report-archives", tags=["reports"])
 
@@ -83,4 +85,20 @@ def page(archive_id: str, offset: int = Query(0, ge=0, le=10000), limit: int = Q
 @router.get("/{archive_id}/export")
 def export(archive_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     item = authorized(db, user, archive_id)
-    return export_xlsx(item, "report-version.xlsx")
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet("Отчёт")
+
+    def cells(values):
+        for value in values:
+            cell = WriteOnlyCell(sheet, value=value)
+            if isinstance(value, str):
+                cell.data_type = "s"
+            yield cell
+
+    sheet.append(list(cells(c["label"] for c in item.columns)))
+    for row in item.rows:
+        sheet.append(list(cells(row[c["id"]] for c in item.columns)))
+    buffer = BytesIO()
+    book.save(buffer)
+    return Response(buffer.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="report-version.xlsx"'})

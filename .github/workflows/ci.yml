@@ -23,14 +23,14 @@ jobs:
           --health-cmd "pg_isready -U rt" --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-python@v5
         with:
-          version: "0.13.7"
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-      - run: uv sync --locked
-      - run: uv run --locked --no-sync ruff check app tests
-      - run: uv run --locked --no-sync pytest -q
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check app tests
+      - run: pytest -q
         env:
           TEST_POSTGRES_URL: postgresql+psycopg://rt:rt@localhost:5432/rt
       - name: Миграции и демо-данные на PostgreSQL
@@ -38,9 +38,9 @@ jobs:
           DATABASE_URL: postgresql+psycopg://rt:rt@localhost:5432/rt
           REDIS_URL: ""
         run: |
-          uv run --locked --no-sync alembic upgrade head
-          uv run --locked --no-sync alembic check
-          uv run --locked --no-sync python -m app.seed
+          alembic upgrade head
+          alembic check
+          python -m app.seed
 
   frontend:
     runs-on: ubuntu-latest
@@ -73,19 +73,18 @@ jobs:
           --health-cmd "pg_isready -U rt -d rt_e2e" --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-python@v5
         with:
-          version: "0.13.7"
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Установить зависимости API
-        working-directory: backend
-        run: uv sync --locked
+        run: pip install -r backend/requirements-dev.txt
       - name: Установить зависимости фронтенда
         working-directory: frontend
         run: npm ci
@@ -106,8 +105,8 @@ jobs:
           DATABASE_URL: postgresql+psycopg://rt:rt@localhost:5432/rt_e2e
           REDIS_URL: ""
         run: |
-          uv run --locked --no-sync alembic upgrade head
-          uv run --locked --no-sync python - <<'PY'
+          alembic upgrade head
+          python - <<'PY'
           import os
           import secrets
 
@@ -150,7 +149,6 @@ jobs:
           COOKIE_SECURE: "false"
           BACKEND_URL: http://127.0.0.1:8000
         run: |
-          export PATH="$GITHUB_WORKSPACE/backend/.venv/bin:$PATH"
           python -m uvicorn app.main:app --app-dir ../backend --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/e2e-api.log" 2>&1 &
           api_pid=$!
           trap 'kill "$api_pid" 2>/dev/null || true' EXIT

@@ -146,11 +146,11 @@ test("старый и новый черновики сохраняют насл�
   await page.goto("/projects/new");
   await fillNew(page, "Тест черновика");
   await segment(page).selectOption("2");
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("project-draft:7:new") ?? "{}").values?.segment_id)).toBe("2");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("project-draft") ?? "{}").segment_id)).toBe("2");
   await page.reload();
   await expect(page.getByText("Восстановлен несохранённый черновик.")).toBeVisible();
   await expect(segment(page)).toHaveValue("2");
-  await page.evaluate(() => { const draft = JSON.parse(localStorage.getItem("project-draft:7:new")!); delete draft.values.segment_id; delete draft.values.client.segment_id; localStorage.setItem("project-draft:7:new", JSON.stringify(draft)); });
+  await page.evaluate(() => { const draft = JSON.parse(localStorage.getItem("project-draft")!); delete draft.segment_id; delete draft.client.segment_id; localStorage.setItem("project-draft", JSON.stringify(draft)); });
   await page.reload();
   await expect(page.getByText("Восстановлен несохранённый черновик.")).toBeVisible();
   await expect(segment(page)).toHaveValue("");
@@ -179,8 +179,8 @@ test("отключённый явный сегмент в черновике в�
   await page.goto("/projects/new");
   await fillNew(page, "Незавершённый проект");
   await segment(page).selectOption("2");
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("project-draft:7:new") ?? "{}").values?.segment_id)).toBe("2");
-  await page.evaluate(() => { const draft = JSON.parse(localStorage.getItem("project-draft:7:new")!); draft.values.segment_id = "3"; localStorage.setItem("project-draft:7:new", JSON.stringify(draft)); });
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("project-draft") ?? "{}").segment_id)).toBe("2");
+  await page.evaluate(() => { const draft = JSON.parse(localStorage.getItem("project-draft")!); draft.segment_id = "3"; localStorage.setItem("project-draft", JSON.stringify(draft)); });
   await page.reload();
   await expect(segment(page)).toHaveValue("3");
   await expect(segment(page).locator("option[value='3']")).toBeDisabled();

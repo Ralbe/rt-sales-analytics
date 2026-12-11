@@ -110,14 +110,18 @@ export function TrendView({ widget, data, printable = false }: { widget: Widget;
     series: [{
       name: "Факт",
       type: chart === "bar" ? "bar" : "line",
+      stack: chart === "bar" ? "timeline" : undefined,
       data: history.map((p) => p.value),
       showSymbol: false,
       smooth: true,
       areaStyle: chart === "bar" ? undefined : { opacity: 0.08 },
     }, {
       name: "Прогноз",
-      type: "line",
-      data: forecast.length && history.length
+      type: chart === "bar" ? "bar" : "line",
+      stack: chart === "bar" ? "timeline" : undefined,
+      data: chart === "bar"
+        ? [...history.map(() => null), ...forecast.map((p) => p.value)]
+        : forecast.length && history.length
         ? [...history.slice(1).map(() => null), history[history.length - 1].value, ...forecast.map((p) => p.value)]
         : [],
       lineStyle: { type: "dashed", width: 2 },

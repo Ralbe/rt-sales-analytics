@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { ModalDialog } from "@/components/ModalDialog";
 
 import type { ChartKind, GroupBy, KpiKey, Widget, WidgetConfig, WidgetType } from "@/lib/types";
 
@@ -30,19 +29,20 @@ export function WidgetDialog({ widget, onSave, onClose }: Props) {
   const metrics = type === "trend" ? METRICS.filter((m) => m.id !== "won_ytd") : METRICS;
 
   return (
-    <ModalDialog title={widget ? "Настройка виджета" : "Новый виджет"} onClose={onClose} closeOnBackdrop className="card native-form-dialog">
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <form
-        className="modal"
+        className="card modal"
         onSubmit={(e) => {
           e.preventDefault();
           onSave(type, config, shownTitle.trim() || autoTitle(type, config));
         }}
       >
+        <h2>{widget ? "Настройка виджета" : "Новый виджет"}</h2>
 
         {!widget && (
           <div className="field">
-            <label htmlFor="widget-type">Тип</label>
-            <select id="widget-type" className="select" value={type} onChange={(e) => changeType(e.target.value as WidgetType)}>
+            <label>Тип</label>
+            <select className="select" value={type} onChange={(e) => changeType(e.target.value as WidgetType)}>
               {WIDGET_TYPES.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}
@@ -54,8 +54,8 @@ export function WidgetDialog({ widget, onSave, onClose }: Props) {
 
         {type !== "projects" && type !== "profit" && type !== "failures" && (
           <div className="field">
-            <label htmlFor="widget-metric">Показатель</label>
-            <select id="widget-metric" className="select" value={config.metric} onChange={(e) => set({ metric: e.target.value as KpiKey })}>
+            <label>Показатель</label>
+            <select className="select" value={config.metric} onChange={(e) => set({ metric: e.target.value as KpiKey })}>
               {metrics.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
@@ -67,8 +67,8 @@ export function WidgetDialog({ widget, onSave, onClose }: Props) {
 
         {type === "breakdown" && (
           <div className="field">
-            <label htmlFor="widget-group">Разбивка по</label>
-            <select id="widget-group" className="select" value={config.group_by} onChange={(e) => set({ group_by: e.target.value as GroupBy })}>
+            <label>Разбивка по</label>
+            <select className="select" value={config.group_by} onChange={(e) => set({ group_by: e.target.value as GroupBy })}>
               {GROUPS.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
@@ -80,8 +80,8 @@ export function WidgetDialog({ widget, onSave, onClose }: Props) {
 
         {(type === "breakdown" || type === "trend") && (
           <div className="field">
-            <label htmlFor="widget-chart">Вид диаграммы</label>
-            <select id="widget-chart" className="select" value={config.chart} onChange={(e) => set({ chart: e.target.value as ChartKind })}>
+            <label>Вид диаграммы</label>
+            <select className="select" value={config.chart} onChange={(e) => set({ chart: e.target.value as ChartKind })}>
               {CHARTS[type].map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -120,8 +120,8 @@ export function WidgetDialog({ widget, onSave, onClose }: Props) {
 
         {(type === "projects" || type === "profit" || type === "failures") && (
           <div className="field">
-            <label htmlFor="widget-limit">Сколько проектов показывать</label>
-            <select id="widget-limit" className="select" value={config.limit} onChange={(e) => set({ limit: Number(e.target.value) })}>
+            <label>Сколько проектов показывать</label>
+            <select className="select" value={config.limit} onChange={(e) => set({ limit: Number(e.target.value) })}>
               {[5, 8, 10, 15, 20].map((n) => (
                 <option key={n} value={n}>
                   {n}
@@ -132,8 +132,8 @@ export function WidgetDialog({ widget, onSave, onClose }: Props) {
         )}
 
         <div className="field">
-          <label htmlFor="widget-title">Заголовок</label>
-          <input id="widget-title"
+          <label>Заголовок</label>
+          <input
             className="input"
             value={shownTitle}
             maxLength={200}
@@ -153,6 +153,6 @@ export function WidgetDialog({ widget, onSave, onClose }: Props) {
           </button>
         </div>
       </form>
-    </ModalDialog>
+    </div>
   );
 }

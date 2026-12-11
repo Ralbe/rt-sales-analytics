@@ -3,7 +3,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { QueryState } from "@/components/QueryState";
-import { ModalDialog } from "@/components/ModalDialog";
 import { api, post, put, ApiError } from "@/lib/api";
 import { useMe } from "@/lib/hooks";
 
@@ -319,7 +318,7 @@ function AdminReferences() {
         )}
 
         {success && <p className="alert info" role="status">{success}</p>}
-        {activeError && !(createOpen || editTarget || deactivateTarget || activateTarget || pendingMove) && <p className="alert" role="alert">{activeError}</p>}
+        {activeError && <p className="alert" role="alert">{activeError}</p>}
         <QueryState query={values} title="Не удалось загрузить значения" />
 
         {values.data && !isStageTab && (
@@ -488,8 +487,9 @@ function AdminReferences() {
 
         {/* Модальное окно создания этапа */}
         {createOpen && (
-          <ModalDialog title="Добавить этап" ariaLabel="Добавить этап" onClose={() => setCreateOpen(false)} busy={busy} className="card native-stage-dialog">
-              {activeError && <p className="alert" role="alert">{activeError}</p>}
+          <div className="modal-backdrop" style={backdropStyle}>
+            <div className="card" role="dialog" aria-modal="true" aria-label="Добавить этап" style={modalStyle}>
+              <h2 style={{ marginTop: 0 }}>Добавить этап</h2>
               <div className="field" style={{ marginBottom: 12 }}>
                 <label htmlFor="stage-create-name">Название этапа</label>
                 <input
@@ -535,13 +535,15 @@ function AdminReferences() {
                   Создать этап
                 </button>
               </div>
-          </ModalDialog>
+            </div>
+          </div>
         )}
 
         {/* Модальное окно редактирования этапа */}
         {editTarget && (
-          <ModalDialog title="Редактировать этап" ariaLabel="Редактировать этап" onClose={() => setEditTarget(null)} busy={busy} className="card native-stage-dialog">
-              {activeError && <p className="alert" role="alert">{activeError}</p>}
+          <div className="modal-backdrop" style={backdropStyle}>
+            <div className="card" role="dialog" aria-modal="true" aria-label="Редактировать этап" style={modalStyle}>
+              <h2 style={{ marginTop: 0 }}>Редактировать этап</h2>
               <p className="hint">
                 Изменение вероятности в справочнике не пересчитывает вероятность уже сохранённых проектов.
               </p>
@@ -575,13 +577,15 @@ function AdminReferences() {
                   Сохранить
                 </button>
               </div>
-          </ModalDialog>
+            </div>
+          </div>
         )}
 
         {/* Модальное окно подтверждения отключения этапа */}
         {deactivateTarget && (
-          <ModalDialog title={<>Отключить этап «{deactivateTarget.name}»?</>} ariaLabel="Отключить этап" onClose={() => setDeactivateTarget(null)} busy={busy} className="card native-stage-dialog">
-              {activeError && <p className="alert" role="alert">{activeError}</p>}
+          <div className="modal-backdrop" style={backdropStyle}>
+            <div className="card" role="dialog" aria-modal="true" aria-label="Отключить этап" style={modalStyle}>
+              <h2 style={{ marginTop: 0 }}>Отключить этап «{deactivateTarget.name}»?</h2>
               <p>
                 Отключённый этап сохранится в текущих проектах, истории изменений, графике Ганта и аналитике, но не
                 сможет быть назначен новым или переводимым проектам.
@@ -599,13 +603,15 @@ function AdminReferences() {
                   Подтвердить отключение
                 </button>
               </div>
-          </ModalDialog>
+            </div>
+          </div>
         )}
 
         {/* Модальное окно повторного включения этапа */}
         {activateTarget && (
-          <ModalDialog title={<>Включить этап «{activateTarget.name}»</>} ariaLabel="Включить этап" onClose={() => setActivateTarget(null)} busy={busy} className="card native-stage-dialog">
-              {activeError && <p className="alert" role="alert">{activeError}</p>}
+          <div className="modal-backdrop" style={backdropStyle}>
+            <div className="card" role="dialog" aria-modal="true" aria-label="Включить этап" style={modalStyle}>
+              <h2 style={{ marginTop: 0 }}>Включить этап «{activateTarget.name}»</h2>
               <div className="field" style={{ marginBottom: 12 }}>
                 <label htmlFor="stage-activate-name">Название этапа</label>
                 <input
@@ -651,13 +657,24 @@ function AdminReferences() {
                   Подтвердить включение
                 </button>
               </div>
-          </ModalDialog>
+            </div>
+          </div>
         )}
 
         {/* Модальное окно подтверждения перемещения этапа */}
         {pendingMove && (
-          <ModalDialog title="Изменить позицию этапа?" ariaLabel="Подтверждение изменения порядка этапов" onClose={() => setPendingMove(null)} busy={busy} className="card native-stage-dialog">
-              {activeError && <p className="alert" role="alert">{activeError}</p>}
+          <div
+            className="modal-backdrop"
+            style={backdropStyle}
+          >
+            <div
+              className="card"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Подтверждение изменения порядка этапов"
+              style={modalStyle}
+            >
+              <h2 style={{ marginTop: 0 }}>Изменить позицию этапа?</h2>
               <p>
                 Этап: <strong>{pendingMove.stage.name}</strong>
               </p>
@@ -689,12 +706,32 @@ function AdminReferences() {
                   Подтвердить перемещение
                 </button>
               </div>
-          </ModalDialog>
+            </div>
+          </div>
         )}
       </div>
     </>
   );
 }
+
+const backdropStyle: React.CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  background: "rgba(15, 23, 42, 0.45)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  zIndex: 1000,
+  padding: 16,
+};
+
+const modalStyle: React.CSSProperties = {
+  width: "100%",
+  maxWidth: 480,
+  maxHeight: "calc(var(--viewport-height) - 32px)",
+  overflowY: "auto",
+  padding: 24,
+};
 
 function ReferenceRow({
   item,

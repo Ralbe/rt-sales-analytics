@@ -106,12 +106,11 @@ def _customer_rows(db: Session, f: Filters) -> list[tuple]:
     )
     projects = list(db.scalars(_apply_filters(q, f, segment_id)).unique().all())
     success = [p for p in projects if p.customer_stage and p.customer_stage.code == SUCCESS_STAGE_CODE]
-    success_ids = {p.id for p in success}
     events = project_events(db, [p.id for p in success])
     rows = []
     for p in projects:
         segment = p.segment_id or p.client.segment_id
-        if p.id in success_ids:
+        if p in success:
             timeline = stage_timeline(p, events.get(p.id, []))
             reached = next((at for at, stage_id in reversed(timeline) if stage_id == p.customer_stage_id), None)
             closed = max(_day(reached), p.start_date) if reached is not None else p.start_date

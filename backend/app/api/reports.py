@@ -1,6 +1,8 @@
 from datetime import UTC, datetime
+from io import BytesIO
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from openpyxl import Workbook
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -20,7 +22,6 @@ from app.report_schemas import (
 )
 from app.services import audit
 from app.services import report_builder as builder
-from app.services.report_export import export_xlsx
 
 router = APIRouter(tags=["reports"])
 
@@ -326,4 +327,24 @@ def export(snapshot_id: str, db: Session = Depends(get_db), user: User = Depends
         return item
 
     item = with_timeout_handling(db, authorized_snapshot)
-    return export_xlsx(item, "report.xlsx")
+    wb = Workbook(write_only=True)
+    wb.properties.title = item.title
+    ws = wb.create_sheet("Отчёт")
+    from openpyxl.cell import WriteOnlyCell
+
+    def safe(value):
+        cell = WriteOnlyCell(ws, value=value)
+        if isinstance(value, str):
+            cell.data_type = "s"
+        return cell
+
+    ws.append([safe(col["label"]) for col in item.columns])
+    for row in item.rows:
+        ws.append([safe(row[col["id"]]) for col in item.columns])
+    buffer = BytesIO()
+    wb.save(buffer)
+    return Response(
+        buffer.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="report.xlsx"', "Cache-Control": "private, no-store"},
+    )

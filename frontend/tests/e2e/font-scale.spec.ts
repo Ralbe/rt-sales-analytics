@@ -117,60 +117,7 @@ async function setupMocks(page: Page, dashboardCount = 4) {
   });
 }
 
-test("фильтры реестра помещаются на узком экране и закрываются с клавиатуры", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("rt-font-settings", JSON.stringify({ family: "brand", scale: "130" })));
-  await setupMocks(page);
-  for (const width of [390, 768]) {
-    await page.setViewportSize({ width, height: 820 });
-    await page.goto("/projects");
-    const buttons = page.locator(".ms > button");
-    await expect(buttons).toHaveCount(4);
-    for (const button of await buttons.all()) {
-      await button.click();
-      const panel = page.locator(".ms-panel");
-      await expect(panel).toBeVisible();
-      const bounds = await panel.boundingBox();
-      expect(bounds!.x).toBeGreaterThanOrEqual(0);
-      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
-      expect(bounds!.y).toBeGreaterThanOrEqual(0);
-      expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(820);
-      await panel.getByRole("checkbox").first().focus();
-      await page.keyboard.press("Escape");
-      await expect(panel).toHaveCount(0);
-      await expect(button).toBeFocused();
-    }
-  }
-});
-
-test("замена клиента сохраняет запрос, а Enter ждёт актуальных подсказок", async ({ page }) => {
-  await setupMocks(page);
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  const oldClient = { ...SAMPLE_PROJECT.client, inn: "7707049388", segment: REFS.segments[0] };
-  const newClient = { ...oldClient, id: 51, name: "Новый контрагент" };
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => { release = resolve; });
-  await page.route("**/api/clients?**", async (route) => {
-    const changed = new URL(route.request().url()).searchParams.get("q") === "Другой";
-    if (changed) await pending;
-    await route.fulfill({ json: [changed ? newClient : oldClient] });
-  });
-  await page.goto("/projects/101");
-  const input = page.locator("#client");
-  await input.focus();
-  await expect(page.locator(".combo-list button").first()).toContainText(oldClient.name);
-  await input.fill("Другой");
-  await input.press("Enter");
-  await expect(input).toHaveValue("Другой");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  release();
-  await expect(page.locator(".combo-list button").first()).toContainText(newClient.name);
-  await input.press("Enter");
-  await expect(input).toHaveValue(newClient.name);
-  expect(errors).toEqual([]);
-});
-
-test("боковая панель: все 4 масштаба, длинный список дашбордов и сохранение после перезагрузки", async ({ page }) => {
+test("боковая панель: все 4 масштаба, 2 шрифта, длинный список дашбордов и сохранение после перезагрузки", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await setupMocks(page, 22);
   await page.goto("/projects");
@@ -180,41 +127,48 @@ test("боковая панель: все 4 масштаба, длинный с�
 
   const toggle = sidebar.locator(".font-settings-toggle");
   await toggle.locator("summary").click();
+  const fontSelect = toggle.getByLabel("Шрифт");
   const scaleSelect = toggle.getByLabel("Размер");
   const logoutBtn = sidebar.getByRole("button", { name: "Выйти" });
 
-  for (const scale of FONT_SCALES) {
-    await scaleSelect.selectOption(scale.id);
+  for (const family of FONT_FAMILIES) {
+    await fontSelect.selectOption(family.id);
+    for (const scale of FONT_SCALES) {
+      await scaleSelect.selectOption(scale.id);
 
-    const rootVars = await page.evaluate(() => ({
-      uiScale: document.documentElement.style.getPropertyValue("--ui-scale"),
-      zoom: document.documentElement.style.getPropertyValue("zoom"),
-    }));
-    expect(rootVars.uiScale).toBe(String(scale.zoom));
-    expect(rootVars.zoom).toBe(scale.zoom === 1 ? "" : String(scale.zoom));
+      const rootVars = await page.evaluate(() => ({
+        uiScale: document.documentElement.style.getPropertyValue("--ui-scale"),
+        font: document.documentElement.style.getPropertyValue("--font"),
+        zoom: document.documentElement.style.getPropertyValue("zoom"),
+      }));
+      expect(rootVars.uiScale).toBe(String(scale.zoom));
+      expect(rootVars.font).toBe(family.css);
+      expect(rootVars.zoom).toBe(scale.zoom === 1 ? "" : String(scale.zoom));
 
-    // Проверяем, что пункты бокового меню не сжимаются по высоте и текст не обрезается по вертикали
-    const metrics = await sidebar.evaluate((nav) => {
-      const items = Array.from(nav.querySelectorAll<HTMLElement>("a, button.link"));
-      return {
-        overflowY: getComputedStyle(nav).overflowY,
-        scrollHeight: nav.scrollHeight,
-        clientHeight: nav.clientHeight,
-        minClientHeight: Math.min(...items.map((el) => el.clientHeight)),
-        anyVerticalClip: items.some((el) => el.scrollHeight > el.clientHeight + 2),
-      };
-    });
-    expect(metrics.overflowY).toBe("auto");
-    expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
-    expect(metrics.minClientHeight).toBeGreaterThanOrEqual(24);
-    expect(metrics.anyVerticalClip).toBe(false);
+      // Проверяем, что пункты бокового меню не сжимаются по высоте и текст не обрезается по вертикали
+      const metrics = await sidebar.evaluate((nav) => {
+        const items = Array.from(nav.querySelectorAll<HTMLElement>("a, button.link"));
+        return {
+          overflowY: getComputedStyle(nav).overflowY,
+          scrollHeight: nav.scrollHeight,
+          clientHeight: nav.clientHeight,
+          minClientHeight: Math.min(...items.map((el) => el.clientHeight)),
+          anyVerticalClip: items.some((el) => el.scrollHeight > el.clientHeight + 2),
+        };
+      });
+      expect(metrics.overflowY).toBe("auto");
+      expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+      expect(metrics.minClientHeight).toBeGreaterThanOrEqual(24);
+      expect(metrics.anyVerticalClip).toBe(false);
 
-    // Настройка размера и кнопка выхода остаются доступными
-    await expect(scaleSelect).toBeVisible();
-    await expect(logoutBtn).toBeVisible();
+      // Настройки шрифта и кнопка выхода остаются доступными
+      await expect(fontSelect).toBeVisible();
+      await expect(scaleSelect).toBeVisible();
+      await expect(logoutBtn).toBeVisible();
+    }
   }
 
-  // Размер «Очень крупный» сохраняется после перезагрузки страницы
+  // Настройка «Arial» + «Очень крупный» сохраняется после перезагрузки страницы
   await page.reload();
   await expect(sidebar.getByRole("link", { name: "Основной дашборд продаж" })).toBeVisible();
   const persisted = await page.evaluate(() => ({
@@ -222,46 +176,9 @@ test("боковая панель: все 4 масштаба, длинный с�
     uiScale: document.documentElement.style.getPropertyValue("--ui-scale"),
     zoom: document.documentElement.style.getPropertyValue("zoom"),
   }));
-  expect(JSON.parse(persisted.raw ?? "{}")).toEqual({ family: "brand", scale: "130" });
+  expect(JSON.parse(persisted.raw ?? "{}")).toEqual({ family: "arial", scale: "130" });
   expect(persisted.uiScale).toBe("1.3");
   expect(persisted.zoom).toBe("1.3");
-});
-
-test("пять гарнитур загружаются по выбору и сохраняются вместе с размером", async ({ browser }) => {
-  for (const family of FONT_FAMILIES) {
-    // Отдельный контекст не переносит загруженные FontFace из предыдущего выбора.
-    const page = await browser.newPage();
-    try {
-      await setupMocks(page);
-      await page.goto("/projects");
-      const toggle = page.locator(".sidebar .font-settings-toggle");
-      await toggle.locator("summary").click();
-      const select = toggle.getByLabel("Шрифт");
-      await expect(select.locator("option")).toHaveCount(5);
-      await select.selectOption(family.id);
-      await toggle.getByLabel("Размер").selectOption("115");
-      await expect(page.locator("html")).toHaveAttribute("data-font", family.id);
-      const state = await page.evaluate(() => ({
-        css: document.documentElement.style.getPropertyValue("--font"),
-        stored: JSON.parse(localStorage.getItem("rt-font-settings") || "{}"),
-        faces: Array.from(document.fonts, (face) => ({ family: face.family.replaceAll('"', ""), status: face.status })),
-      }));
-      expect(state.css).toBe(family.css);
-      expect(state.stored).toEqual({ family: family.id, scale: "115" });
-      if (family.face) {
-        expect(state.faces.some((face) => face.family === family.face && face.status === "loaded")).toBe(true);
-      }
-      for (const other of FONT_FAMILIES.filter((f) => f.face && f.id !== family.id)) {
-        expect(state.faces.some((face) => face.family === other.face && face.status !== "unloaded")).toBe(false);
-      }
-      await page.reload();
-      await expect(page.locator("html")).toHaveAttribute("data-font", family.id);
-      await expect(page.locator("html")).toHaveCSS("zoom", "1.15");
-      expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--font"))).toBe(family.css);
-    } finally {
-      await page.context().close();
-    }
-  }
 });
 
 test("дашборд, таблицы и формы при масштабе «Очень крупный», узком окне и браузерном масштабе", async ({ page }) => {

@@ -5,16 +5,12 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { duration } from "@/lib/format";
 
-interface GanttMonth { year: number; month: number; amount: number; vat_included?: boolean; status?: string }
 interface GanttResponse {
   stages: { label: string; start: string; end: string; duration_days?: number; known_start?: boolean }[];
-  revenue: GanttMonth[];
-  costs: GanttMonth[];
 }
 type Scale = "day" | "month" | "quarter" | "year";
 const scales: Record<Scale, string> = { day: "Дни", month: "Месяцы", quarter: "Кварталы", year: "Годы" };
 const timestamp = (value: string) => new Date(value).toLocaleString("ru-RU");
-const amount = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
 
 function floor(value: number, scale: Scale): Date {
   const d = new Date(value);
@@ -37,19 +33,13 @@ export function ProjectGantt({ projectId }: { projectId: number }) {
   const query = useQuery({ queryKey: ["project-gantt", projectId], queryFn: () => api<GanttResponse>(`/projects/${projectId}/gantt`) });
   if (query.isLoading) return <p role="status">Загрузка диаграммы…</p>;
   if (!query.data) return <p role="alert">Не удалось загрузить диаграмму Ганта. <button className="btn small" onClick={() => void query.refetch()}>Повторить</button></p>;
-  const { stages, revenue, costs } = query.data;
-  const rows = [
-    ...stages.map((s) => ({ label: s.label, start: Date.parse(s.start), end: Date.parse(s.end), kind: "stage",
-      value: `${s.known_start === false ? "не менее " : ""}${duration(s.duration_days ?? (Date.parse(s.end) - Date.parse(s.start)) / 86400000)}`,
-      title: `${timestamp(s.start)} — ${timestamp(s.end)}` })),
-    ...([revenue, costs] as const).flatMap((entries, index) => entries.map((entry) => ({
-      label: `${index ? "Затраты" : "Выручка"} · ${String(entry.month).padStart(2, "0")}.${entry.year}`,
-      start: new Date(entry.year, entry.month - 1, 1).getTime(), end: new Date(entry.year, entry.month, 1).getTime(),
-      kind: index ? "cost" : "revenue", value: `${amount.format(entry.amount)} тыс. ₽`,
-      title: [entry.vat_included === undefined ? "" : entry.vat_included ? "С НДС" : "Без НДС", entry.status].filter(Boolean).join(" · "),
-    }))),
-  ];
-  if (!rows.length) return <section className="card gantt" aria-label="Диаграмма Ганта"><h2>Диаграмма Ганта</h2><p className="muted">Нет истории этапов и финансовых строк.</p></section>;
+  const { stages } = query.data;
+  const rows = stages.map((s) => ({
+    label: s.label, start: floor(Date.parse(s.start), "day").getTime(), end: floor(Date.parse(s.end), "day").getTime(),
+    value: (s.known_start === false ? "не менее " : "") + duration(s.duration_days ?? (Date.parse(s.end) - Date.parse(s.start)) / 86400000),
+    title: timestamp(s.start) + " — " + timestamp(s.end),
+  }));
+  if (!rows.length) return <section className="card gantt" aria-label="Диаграмма Ганта"><h2>Диаграмма Ганта</h2><p className="muted">Нет истории переходов между этапами.</p></section>;
   const min = floor(Math.min(...rows.map((r) => r.start)), scale).getTime();
   const end = Math.max(...rows.map((r) => r.end));
   const ticks: { start: number; end: number; label: string }[] = [];
@@ -70,14 +60,19 @@ export function ProjectGantt({ projectId }: { projectId: number }) {
         {Object.entries(scales).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>
     </div>
+    <div className="gantt-summary"><div><small>Связи этапов</small><strong>Окончание → начало по истории переходов</strong></div>
+      {stages.length > 0 && <div><small>Последний этап в истории</small><strong>{stages[stages.length - 1].label}</strong></div>}
+
+
+    </div>
     {ticks.length > 400 ? <p role="status">Для этого периода выберите более крупный масштаб.</p> : <div className="gantt-scroll">
       <div style={{ minWidth: Math.max(760, ticks.length * 64 + 300) }}>
-        <div className="gantt-row gantt-scale"><div className="gantt-label">Этап / финансовый период</div><div className="gantt-track">
+        <div className="gantt-row gantt-scale"><div className="gantt-label">Этап проекта</div><div className="gantt-track">
           {ticks.map((tick) => <span key={tick.start} className="gantt-period" style={{ left: left(tick.start), width: width(tick.start, tick.end) }}>{tick.label}</span>)}
         </div></div>
         {rows.map((row, index) => <div className="gantt-row" key={index}>
-          <div className="gantt-label"><span>{row.label}</span><small>{row.value}{row.kind !== "stage" && row.title ? ` · ${row.title}` : ""}</small></div>
-          <div className="gantt-track">{lines}<div className={`gantt-bar gantt-${row.kind}${row.end === row.start ? " gantt-point" : ""}`}
+          <div className="gantt-label"><span>{row.label}</span><small>{row.value}</small><small>{row.title}</small></div>
+          <div className="gantt-track">{lines}{index > 0 && Date.parse(stages[index - 1].end) === Date.parse(stages[index].start) && rows[index - 1].label !== row.label && <span className="gantt-dependency" style={{ left: left(row.start) }} title={rows[index - 1].label + " → " + row.label} />}<div className={`gantt-bar gantt-stage${row.end === row.start ? " gantt-point" : ""}`}
             style={{ left: left(row.start), width: width(row.start, row.end) }} title={`${row.label}: ${row.value}. ${row.title}`} /></div>
         </div>)}
       </div>

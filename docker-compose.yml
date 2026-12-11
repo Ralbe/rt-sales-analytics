@@ -74,6 +74,14 @@ services:
     build: ./frontend
     depends_on: [api]
 
+  gantt-demo:
+    image: rt-analytics-api
+    environment: *backend-env
+    depends_on:
+      api: { condition: service_healthy }
+    volumes: ["./scripts/demo_gantt.py:/tmp/demo_gantt.py:ro"]
+    command: ["python", "-c", "import runpy; runpy.run_path('/tmp/demo_gantt.py', run_name='__main__')"]
+
   nginx:
     image: nginx:1.27-alpine
     ports: ["${HTTP_PORT:-8080}:80"]
